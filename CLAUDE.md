@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-11-01 (v3.31.0 — Bitfunded multi-fill Open Position matching fix plus funding-gap and net_pnl-sign-consistency sanity guards)
+**Last Updated:** 2026-11-01 (v3.31.1 — narrowed the v3.31.0 sign-consistency guard: a fee-driven Win→net-negative is no longer flagged, only a Loss/negative-R landing net-positive)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.31.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.31.1 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -788,6 +788,31 @@ like it came from the same margin-gap mechanism (funding roughly equal to a plau
 Open Position sum rather than a small fee); nothing there is touched automatically —
 Acrob reviews and approves each one before any further correction.
 
+### Sign-consistency guard narrowed (v3.31.1)
+
+v3.31.0's guard flagged *any* `Win` with negative `net_pnl`, with no distinction between
+"fees alone did this" (normal — fees only ever subtract, so a small gross win can
+legitimately net negative) and "something is actually wrong" (ENAUSDT's shape, where a
+bogus margin-era `funding` reconciliation was the cause). Caught via a real account's
+own ledger reconciliation: BTCUSDT row 122 (2026-06-21), `Win`, fees `19.9488`, net
+`-9.18` — gross pnl was `10.7688`, entirely explained by fees, nothing to review. The
+guard would have flagged it on every future re-import anyway, pure noise.
+
+`BitfundedImportController::signMismatchReason()` now only flags the direction fees
+*can't* produce: `Loss` (or negative R) landing net-POSITIVE — fees only subtract, so
+there's no legitimate way for either of those to happen. `Win`-with-negative-net and
+positive-R-with-negative-net are no longer flagged at all. The funding-gap guard
+(unchanged) still independently catches the real failure mode this was meant to back up
+— a large gap between the ledger-reconstructed PnL and the card's own PnL.
+
+New self-test, `app/tests/bitfunded_import_sign_guard.php` (`php app/tests/
+bitfunded_import_sign_guard.php`) — `signMismatchReason()` is pure logic on a class
+whose constructor needs a real DB, so this instantiates via
+`ReflectionClass::newInstanceWithoutConstructor()` and calls the private method via
+Reflection, same "no DB, no network" convention as `includes/backtest_engine.php` and
+`tests/gate1_parity.js`. 9/9 assertions, including the exact row-122 shape and its
+positive-R analogue. No data touched — code-only patch.
+
 ## 2. ARCHITECTURE — MODULAR BACKEND
 
 ### The Core Principle
@@ -1312,7 +1337,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.31.0
+Current Version: v3.31.1
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

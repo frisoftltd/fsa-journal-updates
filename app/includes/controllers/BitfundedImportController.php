@@ -353,18 +353,15 @@ class BitfundedImportController {
     }
 
     /**
-     * v3.31.0 — sign-consistency guard (CLAUDE.md v3.31.0, the ENAUSDT incident): a Win
-     * result with negative net_pnl, a Loss result with positive net_pnl, or an R whose
-     * sign disagrees with net_pnl, is never saved silently. Break Even is exempt — its
-     * own gross pnl is 0 by definition, so fees alone routinely push net_pnl negative.
+     * v3.31.1 — narrowed (CLAUDE.md v3.31.1, real BTCUSDT row 122: Win, fees 19.9488,
+     * net -9.18 — fees alone, nothing wrong). Fees only ever subtract, so they can
+     * legitimately turn a gross Win (or a positive-R trade) net-negative — never
+     * flagged. Nothing legitimately turns a Loss (or negative R) net-positive — fees
+     * can't add money — so that direction is still always flagged.
      */
     private function signMismatchReason(string $result, float $net, ?float $rMultiple): ?string {
-        if ($result === 'Win' && $net < 0) return "result is Win but net P&L is $net";
         if ($result === 'Loss' && $net > 0) return "result is Loss but net P&L is $net";
-        if ($rMultiple !== null) {
-            if ($rMultiple > 0 && $net < 0) return "R is $rMultiple but net P&L is $net";
-            if ($rMultiple < 0 && $net > 0) return "R is $rMultiple but net P&L is $net";
-        }
+        if ($rMultiple !== null && $rMultiple < 0 && $net > 0) return "R is $rMultiple but net P&L is $net";
         return null;
     }
 

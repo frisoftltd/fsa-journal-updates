@@ -586,8 +586,19 @@ function bf_attribute_funding(array $txRows, string $pair, string $timeIn, strin
  * why zero era was left as-is rather than also moved onto its own ledger's exact Close
  * Position amount.
  *
- * Returns ['realised_pnl' => float, 'funding' => float|null, 'era' => 'margin'|'other'].
+ * v3.31.0 — added a sanity guard (CLAUDE.md v3.31.0, the ENAUSDT 2026-10-30 incident):
+ * a margin-era funding gap this large relative to the trade's own card PnL is far more
+ * likely a mismatched Open/Close Position row than a real funding cost. That case now
+ * returns era='flagged', funding=null (unknown, never a guessed number), realised_pnl
+ * falling back to cardPnl, and a human-readable flag_reason — the caller treats this
+ * exactly like matchAll()'s own 'attention' rows: nothing is written, the user decides.
+ *
+ * Returns ['realised_pnl' => float, 'funding' => float|null, 'era' => 'margin'|'other'|
+ * 'flagged', 'flag_reason' => string (only when era='flagged')].
  */
+const BF_FUNDING_GAP_MAX_PCT = 0.20;
+const BF_FUNDING_GAP_FLOOR = 5.0;
+
 function bf_reconcile_trade_funding(array $txRows, string $pair, string $timeIn, string $timeOut, float $cardPnl): array {
     $closeRow = bf_find_position_row($txRows, 'close position', $pair, $timeOut);
     $openRows = bf_find_open_position_rows($txRows, $pair, $timeIn);
@@ -598,6 +609,23 @@ function bf_reconcile_trade_funding(array $txRows, string $pair, string $timeIn,
         if (abs($openSum) > 0.00005) {
             $realised = round($closeRow['amount'] + $openSum, 4);
             $funding = round($cardPnl - $realised, 4);
+
+            // Base the % on whichever of cardPnl/openSum is bigger -- a small cardPnl
+            // next to a large locked margin is a normal long-held, funding-dominated
+            // trade (confirmed by the pre-existing SYM1 fixture below), not a red flag.
+            $gapLimit = max(abs($cardPnl), abs($openSum)) * BF_FUNDING_GAP_MAX_PCT;
+            $gapLimit = max($gapLimit, BF_FUNDING_GAP_FLOOR);
+            if (abs($funding) > $gapLimit) {
+                return [
+                    'realised_pnl' => $cardPnl,
+                    'funding' => null,
+                    'era' => 'flagged',
+                    'flag_reason' => "$pair: margin-era funding gap " . number_format($funding, 2) .
+                        ' exceeds the sanity limit (' . number_format($gapLimit, 2) .
+                        ') — needs manual review, not saved as funding.',
+                ];
+            }
+
             return ['realised_pnl' => $realised, 'funding' => $funding, 'era' => 'margin'];
         }
     }
@@ -607,41 +635,40 @@ function bf_reconcile_trade_funding(array $txRows, string $pair, string $timeIn,
 }
 
 /**
- * v3.27.4 — like bf_find_position_row(), but for Open Position rows specifically, and
- * allowed to return MORE THAN ONE row when every one of them shares the position's own
- * exact Opening Time — the real ledger's documented double-fill case (two Open Position
- * rows at 2026-01-06 15:36:32, one position, closed once at 18:25:36). A same-symbol Open
- * at any OTHER, distinct time is a different position and is never folded in.
- *
- * PRECONDITION, not checked in code: a same-symbol, same-exact-second Open Position group
- * is always multiple fills of ONE position, never two genuinely separate positions that
- * happened to open in the same second. True of the real ledger this was built against
- * (confirmed — it has exactly one such group, and it is multiple fills); an account that
- * can open two distinct same-symbol positions in the same second would need a different
- * disambiguator than Time, which this importer does not have.
- *
- * Exact-timestamp rows are returned as a group (1 is the normal case, >1 is multiple
- * fills). Only when there is no exact match at all does this fall back to
- * bf_find_position_row()'s own +/-60s single-candidate window, wrapped in an array for a
- * uniform return shape. Ambiguous within that window (more than one candidate, no exact
- * match) is null, same rule as bf_find_position_row().
+ * v3.31.0 — widened from "exact-second match, else a single unambiguous row within 60s"
+ * to a flat ±BF_OPEN_FILL_WINDOW_SECONDS window around the position's own Opening Time
+ * (CLAUDE.md v3.31.0: real ENAUSDT fills landed at 14:24:19 and 14:24:20 — the old
+ * exact-match branch returned as soon as it found the :19 row, never reaching the
+ * fallback that could have caught :20 too). Still excludes any candidate separated from
+ * the target time by an intervening Close Position row for the same pair — that boundary
+ * means it belongs to a different, already-closed position, not a fill of this one.
  */
+const BF_OPEN_FILL_WINDOW_SECONDS = 5;
+
 function bf_find_open_position_rows(array $txRows, string $pair, string $targetTime): ?array {
-    $candidates = array_values(array_filter($txRows, function ($r) use ($pair) {
+    $opens = array_values(array_filter($txRows, function ($r) use ($pair) {
         return $r['symbol'] === $pair && strcasecmp($r['type'], 'open position') === 0;
     }));
-    if (!$candidates) return null;
+    if (!$opens) return null;
 
-    $exact = array_values(array_filter($candidates, fn($r) => $r['time'] === $targetTime));
-    if (count($exact) >= 1) return $exact;
+    $closes = array_values(array_filter($txRows, function ($r) use ($pair) {
+        return $r['symbol'] === $pair && strcasecmp($r['type'], 'close position') === 0;
+    }));
 
     $targetTs = strtotime($targetTime);
-    $near = array_values(array_filter($candidates, function ($r) use ($targetTs) {
-        return abs(strtotime($r['time']) - $targetTs) <= 60;
+    $near = array_values(array_filter($opens, function ($r) use ($targetTs, $closes) {
+        $rTs = strtotime($r['time']);
+        if (abs($rTs - $targetTs) > BF_OPEN_FILL_WINDOW_SECONDS) return false;
+        $lo = min($rTs, $targetTs);
+        $hi = max($rTs, $targetTs);
+        foreach ($closes as $c) {
+            $cTs = strtotime($c['time']);
+            if ($cTs > $lo && $cTs < $hi) return false;
+        }
+        return true;
     }));
-    if (count($near) === 1) return $near;
 
-    return null; // zero or ambiguous within the fallback window
+    return $near ?: null;
 }
 
 /**
@@ -1236,6 +1263,47 @@ TXT;
     $check('bf_reconcile_trade_funding with no ledger rows at all: era', $noLedgerRows['era'], 'other');
     $check('bf_reconcile_trade_funding with no ledger rows at all: realised_pnl falls back to cardPnl', $noLedgerRows['realised_pnl'], 5.0);
     $check('bf_reconcile_trade_funding with no ledger rows at all: funding is unknown, not guessed', $noLedgerRows['funding'], null);
+
+    // v3.31.0 — the real ENAUSDT 2026-10-30 incident: fills split across a SECOND
+    // boundary (14:24:19 / 14:24:20), not the same second like the double-fill fixture
+    // above. The pre-fix exact-match branch found only :19 and stopped, never reaching
+    // the fallback that could have caught :20 — missing $42.50 of real margin, which
+    // then surfaced as a fabricated ~$42.50 "funding" cost instead.
+    $splitFillTx = [
+        ['type' => 'Open Position', 'symbol' => 'ENAUSDT', 'amount' => -40.00, 'time' => '2026-10-30 14:24:19'],
+        ['type' => 'Open Position', 'symbol' => 'ENAUSDT', 'amount' => -42.50, 'time' => '2026-10-30 14:24:20'],
+        ['type' => 'Close Position', 'symbol' => 'ENAUSDT', 'amount' => 36.46, 'time' => '2026-10-30 15:10:00'],
+    ];
+    $splitRows = bf_find_open_position_rows($splitFillTx, 'ENAUSDT', '2026-10-30 14:24:19');
+    $check('split-second fills: both Open Position rows found', count($splitRows ?? []), 2);
+    $splitReconciled = bf_reconcile_trade_funding($splitFillTx, 'ENAUSDT', '2026-10-30 14:24:19', '2026-10-30 15:10:00', -46.04);
+    $check('split-second fills: era', $splitReconciled['era'], 'margin');
+    $check('split-second fills: realised_pnl (close + BOTH opens)', $splitReconciled['realised_pnl'], -46.04);
+    $check('split-second fills: funding is the real near-zero gap, not the missed $42.50 fill', $splitReconciled['funding'], 0.0);
+
+    // v3.31.0 — the ±5s window must never reach across an intervening Close Position for
+    // the same pair and pick up a different, already-closed position's own Open row.
+    $boundaryTx = [
+        ['type' => 'Open Position', 'symbol' => 'ENAUSDT', 'amount' => -10.00, 'time' => '2026-10-30 14:24:17'],
+        ['type' => 'Close Position', 'symbol' => 'ENAUSDT', 'amount' => 9.50, 'time' => '2026-10-30 14:24:18'],
+        ['type' => 'Open Position', 'symbol' => 'ENAUSDT', 'amount' => -40.00, 'time' => '2026-10-30 14:24:19'],
+        ['type' => 'Open Position', 'symbol' => 'ENAUSDT', 'amount' => -42.50, 'time' => '2026-10-30 14:24:20'],
+        ['type' => 'Close Position', 'symbol' => 'ENAUSDT', 'amount' => 36.46, 'time' => '2026-10-30 15:10:00'],
+    ];
+    $boundaryRows = bf_find_open_position_rows($boundaryTx, 'ENAUSDT', '2026-10-30 14:24:19');
+    $check('window excludes a prior position\'s own Open across an intervening Close', count($boundaryRows ?? []), 2);
+
+    // v3.31.0 — sanity guard: a margin-era gap this large relative to the card's own PnL
+    // is flagged for manual review, never saved as a real funding number.
+    $badMatchTx = [
+        ['type' => 'Open Position', 'symbol' => 'XXXUSDT', 'amount' => -100.00, 'time' => '2026-10-30 10:00:00'],
+        ['type' => 'Close Position', 'symbol' => 'XXXUSDT', 'amount' => 50.00, 'time' => '2026-10-30 10:30:00'],
+    ];
+    $flagged = bf_reconcile_trade_funding($badMatchTx, 'XXXUSDT', '2026-10-30 10:00:00', '2026-10-30 10:30:00', 10.00);
+    $check('funding-gap guard: era is flagged', $flagged['era'], 'flagged');
+    $check('funding-gap guard: funding is null, not a guessed number', $flagged['funding'], null);
+    $check('funding-gap guard: realised_pnl falls back to cardPnl', $flagged['realised_pnl'], 10.0);
+    $check('funding-gap guard: carries a reason string', is_string($flagged['flag_reason'] ?? null), true);
 
     fwrite(STDOUT, "bitfunded_parser.php self-test: $pass passed, $fail failed\n");
     if ($fail > 0) exit(1);

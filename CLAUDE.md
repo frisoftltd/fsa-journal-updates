@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-10-28 (v3.30.0 — separate feeling option lists for While-Open and After-Close in the trade journal, replacing the one shared 9-state list every phase used to render)
+**Last Updated:** 2026-11-01 (v3.31.0 — Bitfunded multi-fill Open Position matching fix plus funding-gap and net_pnl-sign-consistency sanity guards)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.30.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.31.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -728,6 +728,66 @@ newly saved After-Close code round-trips through `collectTradeJournal()` and sho
 selected again on reopen. `php -l`/`node --check` clean, duplicate-name scan clean, full
 14-driver suite passes.
 
+### Bitfunded multi-fill matching + two trade-level sanity guards (v3.31.0)
+
+Real incident: an ENAUSDT trade closed 2026-10-30 imported with `funding=-82.50` and
+`net_pnl=+36.45` on a card that actually lost -46.04 — a real `Loss` showing green and
+"profitable" on the dashboard.
+
+**Root cause**: `bf_find_open_position_rows()` (`bitfunded_parser.php`) matched a
+position's own Open Position fills by exact-second equality, falling back to a single
+unambiguous row within 60s only when the exact match found *nothing*. ENAUSDT's own
+fills landed on two different seconds (`14:24:19`/`14:24:20`) — the exact-match branch
+found the `:19` row, returned immediately, and never reached the fallback that could
+have caught `:20` too. The margin-era funding formula (`funding = cardPnl -
+(closeAmount + openSum)`) then had an incomplete `openSum`, turning a real -82.50 of
+missing margin into a fabricated "funding" number and a sign-flipped `net_pnl`.
+
+**Fix**: `bf_find_open_position_rows()` now matches every Open Position row for the pair
+within a flat `±BF_OPEN_FILL_WINDOW_SECONDS` (5s) window around the position's own
+Opening Time — wide enough for a multi-second split fill, far narrower than the time gap
+between two genuinely different positions of the same pair. Still excludes any candidate
+separated from the target time by an intervening Close Position row for the same pair,
+so the window can never reach across into an already-closed, unrelated position.
+`net_pnl`'s own formula is unchanged (`realised_pnl - fees`, funding still display-only)
+— this release fixes what feeds `realised_pnl`, not the formula itself.
+
+**Funding-gap sanity guard** (`bf_reconcile_trade_funding()`): a margin-era funding gap
+over `BF_FUNDING_GAP_MAX_PCT` (20%) of whichever is bigger, `|cardPnl|` or `|openSum|`
+(floor `BF_FUNDING_GAP_FLOOR`, $5 — a small cardPnl next to a large locked margin is a
+normal long-held, funding-dominated trade, not a red flag, confirmed by the pre-existing
+SYM1 self-test fixture) now returns `era='flagged'`, `funding=null` (unknown, never a
+guessed number), `realised_pnl` falling back to cardPnl, and a `flag_reason` string.
+`BitfundedImportController` treats this exactly like an ordinary `matchAll()`
+`'attention'` row — nothing is written, the existing attention card surfaces the reason,
+no new UI needed.
+
+**Sign-consistency guard** (`BitfundedImportController::signMismatchReason()`, used by
+both `preview()` and `confirm()`): a `Win` result with negative `net_pnl`, a `Loss`
+result with positive `net_pnl`, or an `r_multiple` whose sign disagrees with `net_pnl`,
+is never saved silently — same 'attention' treatment, reason surfaced the same way.
+`Break Even` is exempt (its own gross `pnl` is 0 by definition; fees alone routinely push
+`net_pnl` slightly negative, which is expected, not a bug). `confirm()`'s response gained
+`flagged_for_review` (plain string list) for both guards combined.
+
+No schema change, no migration for the code fix itself — parsing/import logic only.
+Self-tested directly against the real ENAUSDT fill-timing shape (`bitfunded_parser.php`'s
+own self-test, run via `php includes/bitfunded_parser.php`): both fills found and summed,
+a boundary case proving the window never crosses an intervening Close Position into a
+different position, and the funding-gap guard firing/not-firing correctly against both a
+synthetic bad match and the pre-existing real-ledger fixtures. `BitfundedImportController`
+has no standalone self-test (needs a DB) — verified by tracing the exact arithmetic by
+hand against the real incident's own reported numbers (see the repair migration below).
+
+**Data repair**: the live ENAUSDT 2026-10-30 row needs correcting directly (not
+re-import, which does not apply to this account's own live-only trades.funding
+convention automatically — must be confirmed via `migrate.php?mode=run` like any other
+data fix) — see `migrations/2026_10_30_0001_fix_enausdt_funding_gap.sql`. A one-time audit
+query in that same file lists every other Bitfunded-imported trade whose funding looks
+like it came from the same margin-gap mechanism (funding roughly equal to a plausible
+Open Position sum rather than a small fee); nothing there is touched automatically —
+Acrob reviews and approves each one before any further correction.
+
 ## 2. ARCHITECTURE — MODULAR BACKEND
 
 ### The Core Principle
@@ -832,7 +892,11 @@ trades: id, user_id, challenge_id, trade_date, session, time_in, time_out, pair,
   -- lot_size is DECIMAL(24,8) (v3.27.1, widened from a narrower column that overflowed
   -- on a PEPEUSDT position sized in the tens of billions of units — see migration
   -- 2026_10_19_0001).
-  -- net_pnl = pnl - fees - COALESCE(funding, 0).
+  -- net_pnl = realised_pnl - fees. realised_pnl is `pnl` itself except for a margin-era
+  -- Bitfunded import (bf_reconcile_trade_funding(), bitfunded_parser.php), where it's the
+  -- ledger-exact Close+Open Position amount. `funding` is DISPLAY-ONLY, never subtracted
+  -- into net_pnl (removed v3.18.1 — see migration 2026_09_24_0001's own doc comment; this
+  -- line here was stale from v3.11.0 through v3.31.0, see CLAUDE.md v3.31.0).
   -- source/exit_reason/fees/funding are importer-only — TradeController::saveTrade()
   -- never sets them (division of responsibility: pre-entry fields come from the trade
   -- form, execution fields come from BitfundedImportController/backtest fills). The one
@@ -1248,7 +1312,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.30.0
+Current Version: v3.31.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

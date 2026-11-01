@@ -96,7 +96,6 @@ class BitfundedImportController {
         foreach ($positions as $i => $p) {
             $m = $matches[$i];
             $counts['total']++;
-            $counts[$m['status']]++;
             // v3.27.4 — bf_reconcile_trade_funding() replaces a direct bf_attribute_funding()
             // call here: for a margin-era position it also hands back the ledger's own exact
             // realised PnL (confirm() uses this for net_pnl; shown here too so the preview's
@@ -106,11 +105,36 @@ class BitfundedImportController {
             $reconciled = ($funding !== null && $m['status'] !== 'attention')
                 ? bf_reconcile_trade_funding($funding['rows'], $p['pair'], $p['time_in'], $p['time_out'], $p['pnl'])
                 : null;
+
+            // v3.31.0 — a reconciliation the parser itself couldn't trust (funding gap
+            // guard) is surfaced as an ordinary 'attention' row, same as any other
+            // ambiguous match: nothing downstream reads position_funding/realised_pnl as
+            // real for it, and the existing attention card already renders 'reason'.
+            if ($m['status'] !== 'attention' && $reconciled !== null && $reconciled['era'] === 'flagged') {
+                $m = ['status' => 'attention', 'reason' => $reconciled['flag_reason']];
+            }
+
             $positionFunding = $reconciled['funding'] ?? null;
+            $realisedPnl = $reconciled['realised_pnl'] ?? $p['pnl'];
+
+            // v3.31.0 — sign-consistency check, same rule confirm() enforces before
+            // writing anything: a Win/Loss result that disagrees with net_pnl's own sign
+            // (or R's, once a stop exists) is never silently shown as a clean match.
+            if ($m['status'] !== 'attention') {
+                $result = $p['pnl'] > 0 ? 'Win' : ($p['pnl'] < 0 ? 'Loss' : 'Break Even');
+                $net = round($realisedPnl - $p['fees'], 4);
+                $previewRMultiple = $this->computeRMultiple($p, $m['stop_loss'] ?? null);
+                $mismatch = $this->signMismatchReason($result, $net, $previewRMultiple);
+                if ($mismatch !== null) {
+                    $m = ['status' => 'attention', 'reason' => $mismatch];
+                }
+            }
+
             if ($reconciled !== null && $reconciled['era'] === 'margin') {
                 $marginEraCount++;
                 $marginEraFundingTotal += $reconciled['funding'];
             }
+            $counts[$m['status']]++;
             $rows[] = [
                 'line' => $p['line'], 'pair' => $p['pair'], 'direction' => $p['direction'],
                 'time_in' => $p['time_in'], 'entry_price' => $p['entry_price'], 'pnl' => $p['pnl'],
@@ -118,7 +142,7 @@ class BitfundedImportController {
                 'status' => $m['status'], 'trade_id' => $m['trade_id'] ?? null, 'reason' => $m['reason'] ?? null,
                 'no_entry_price' => $m['no_entry_price'] ?? false,
                 'position_funding' => $positionFunding,
-                'realised_pnl' => $reconciled['realised_pnl'] ?? $p['pnl'],
+                'realised_pnl' => $realisedPnl,
             ];
             if ($m['no_entry_price'] ?? false) {
                 $noEntryPriceWarnings[] = "{$p['pair']} {$p['direction']} — open trade found with no entry price. " .
@@ -147,6 +171,7 @@ class BitfundedImportController {
         $matches = $this->matchAll($challenge['id'], $positions);
 
         $inserted = 0; $updated = 0; $attention = 0;
+        $flaggedForReview = [];
 
         try {
             $this->db->beginTransaction();
@@ -194,10 +219,36 @@ class BitfundedImportController {
                 $reconciled = $funding !== null
                     ? bf_reconcile_trade_funding($funding['rows'], $p['pair'], $p['time_in'], $p['time_out'], $p['pnl'])
                     : null;
+
+                // v3.31.0 — a reconciliation the parser itself couldn't trust (funding
+                // gap guard) is never written as if it were real: skipped and surfaced
+                // for manual review, same 'attention' treatment as any ambiguous match.
+                if ($reconciled !== null && $reconciled['era'] === 'flagged') {
+                    $attention++;
+                    $flaggedForReview[] = "{$p['pair']} {$p['direction']} {$p['time_in']} — {$reconciled['flag_reason']}";
+                    continue;
+                }
+
                 $positionFunding = $reconciled['funding'] ?? null;
                 $realisedPnl = $reconciled['realised_pnl'] ?? $p['pnl'];
                 $net = round($realisedPnl - $p['fees'], 4);
                 $exitReasonForDb = $p['exit_reason'] !== '' ? $p['exit_reason'] : null;
+
+                // §5: R is measurable, not estimated, once a real stop_loss exists —
+                // only ever computed here when the existing matched row already carries
+                // one; never invented, never overwriting an estimated value that has none.
+                $rMultiple = $m['status'] === 'matched' ? $this->computeRMultiple($p, $m['stop_loss']) : null;
+                $riskAmount = $rMultiple !== null ? round(abs($p['entry_price'] - $m['stop_loss']) * $p['lot_size'], 4) : null;
+
+                // v3.31.0 sign-consistency guard (CLAUDE.md v3.31.0) — never save a
+                // trade whose net_pnl sign disagrees with its own result or R; flag it
+                // for review instead, same non-silent rule as the guard above.
+                $signMismatch = $this->signMismatchReason($result, $net, $rMultiple);
+                if ($signMismatch !== null) {
+                    $attention++;
+                    $flaggedForReview[] = "{$p['pair']} {$p['direction']} {$p['time_in']} — $signMismatch";
+                    continue;
+                }
 
                 if ($m['status'] === 'matched') {
                     $sql = "UPDATE trades SET trade_date=?, time_in=?, time_out=?, entry_price=?, exit_price=?,
@@ -207,20 +258,10 @@ class BitfundedImportController {
                         $p['lot_size'], $p['fees'], $positionFunding, $p['pnl'], $net, $result, $exitReasonForDb,
                     ];
 
-                    // §5: R is measurable, not estimated, once a real stop_loss exists —
-                    // only ever computed here when the existing row already carries one;
-                    // never invented, never overwriting an estimated value that has none.
-                    if ($m['stop_loss'] !== null) {
-                        $riskPerUnit = abs($p['entry_price'] - $m['stop_loss']);
-                        if ($riskPerUnit > 0) {
-                            $rMultiple = $p['direction'] === 'Short'
-                                ? ($p['entry_price'] - $p['exit_price']) / $riskPerUnit
-                                : ($p['exit_price'] - $p['entry_price']) / $riskPerUnit;
-                            $riskAmount = round($riskPerUnit * $p['lot_size'], 4);
-                            $sql .= ", r_multiple=?, risk_amount=?, r_multiple_source='recorded'";
-                            $params[] = round($rMultiple, 4);
-                            $params[] = $riskAmount;
-                        }
+                    if ($rMultiple !== null) {
+                        $sql .= ", r_multiple=?, risk_amount=?, r_multiple_source='recorded'";
+                        $params[] = $rMultiple;
+                        $params[] = $riskAmount;
                     }
 
                     $sql .= " WHERE id=? AND challenge_id=?";
@@ -290,10 +331,42 @@ class BitfundedImportController {
             'updated' => $updated,
             'skipped_attention' => $attention,
             'funding_updated' => $funding !== null,
+            'flagged_for_review' => $flaggedForReview,
         ]);
     }
 
     // ── SHARED ────────────────────────────────────────────────
+
+    /**
+     * v3.31.0 — shared by confirm() (writes r_multiple) and preview() (sign-consistency
+     * check only), so both compute R the same way: §5's existing rule, only when the
+     * matched row already carries a real stop_loss.
+     */
+    private function computeRMultiple(array $p, ?float $stopLoss): ?float {
+        if ($stopLoss === null) return null;
+        $riskPerUnit = abs($p['entry_price'] - $stopLoss);
+        if ($riskPerUnit <= 0) return null;
+        $r = $p['direction'] === 'Short'
+            ? ($p['entry_price'] - $p['exit_price']) / $riskPerUnit
+            : ($p['exit_price'] - $p['entry_price']) / $riskPerUnit;
+        return round($r, 4);
+    }
+
+    /**
+     * v3.31.0 — sign-consistency guard (CLAUDE.md v3.31.0, the ENAUSDT incident): a Win
+     * result with negative net_pnl, a Loss result with positive net_pnl, or an R whose
+     * sign disagrees with net_pnl, is never saved silently. Break Even is exempt — its
+     * own gross pnl is 0 by definition, so fees alone routinely push net_pnl negative.
+     */
+    private function signMismatchReason(string $result, float $net, ?float $rMultiple): ?string {
+        if ($result === 'Win' && $net < 0) return "result is Win but net P&L is $net";
+        if ($result === 'Loss' && $net > 0) return "result is Loss but net P&L is $net";
+        if ($rMultiple !== null) {
+            if ($rMultiple > 0 && $net < 0) return "R is $rMultiple but net P&L is $net";
+            if ($rMultiple < 0 && $net > 0) return "R is $rMultiple but net P&L is $net";
+        }
+        return null;
+    }
 
     /** Validates the challenge, parses both boxes, returns [challenge, positions, funding|null]. Fails loudly on anything unrecognized — never partial-parses. */
     private function parseRequest($d): array {

@@ -29,6 +29,15 @@ class ReportCardAiController {
     const API_URL = 'https://api.anthropic.com/v1/messages';
     const ANTHROPIC_VERSION = '2023-06-01';
 
+    // v3.35.0 — cost cap (Phase 2). Per-user is the briefing's own exact number; the
+    // global backstop has no number specified there, so 50/day is a judgment call, not a
+    // quoted spec — cheap to change here if it's wrong for real usage. Both are plain
+    // class constants, not config.php constants, matching every other tunable limit in
+    // this codebase (MAX_BLOCKS, MIN_RANKED_TRADES, MAX_SANE_RISK_PCT, ...) — config.php
+    // is for credentials/infra, not day-to-day product limits.
+    const MAX_RUNS_PER_USER_PER_DAY = 3;
+    const MAX_RUNS_GLOBAL_PER_DAY = 50;
+
     public function __construct() {
         $this->db = getDB();
     }
@@ -127,6 +136,23 @@ class ReportCardAiController {
      * of assessments stays intact even across repeated runs on the same card/period.
      */
     public function runFor(int $userId, string $scope, string $periodStart, string $periodEnd, ?int $cardId, int $challengeId): array {
+        // v3.35.0 — checked, and the slot reserved (the INSERT below), BEFORE
+        // callAnthropic() ever runs — a request over either cap never reaches the API at
+        // all. Returns the same {status:'failed', error_message} shape a real API
+        // failure already returns (no new response shape for either caller to learn):
+        // runReview()/runWeeklyReview() just jsonResponse() it as-is (js/report-card.js
+        // already renders a jsonError()-less {status:'failed',...} the same as any other
+        // failed run), and report_card_cron.php's own loop already only ever reads
+        // $result['status'] to decide ran++/failed++, which this satisfies without it
+        // having to special-case a quota rejection. One known gap, deliberately not
+        // solved here: two near-simultaneous requests could both pass this check before
+        // either INSERTs (a classic TOCTOU) — acceptable for a feature one person
+        // triggers by clicking one button, not worth a locking transaction for.
+        $quotaError = $this->checkAiReviewQuota($userId);
+        if ($quotaError !== null) {
+            return ['status' => 'failed', 'error_message' => $quotaError];
+        }
+
         $this->db->prepare(
             "INSERT INTO report_card_ai_reviews (user_id, card_id, scope, period_start, period_end, status, model, prompt_version) VALUES (?,?,?,?,?,'running',?,?)"
         )->execute([$userId, $cardId, $scope, $periodStart, $periodEnd, self::MODEL, self::PROMPT_VERSION]);
@@ -163,6 +189,28 @@ class ReportCardAiController {
                 ->execute([$e->getMessage(), $reviewId]);
             return $this->reviewById($reviewId);
         }
+    }
+
+    /**
+     * v3.35.0 — "slot reserved before the API call" cost cap. Counts every row in the
+     * rolling 24h window regardless of status (running/complete/failed) — a failed or
+     * still-running row already reserved its slot when it was inserted, same reasoning
+     * the INSERT-before-callAnthropic() ordering below already follows; this isn't
+     * "successful calls only." Returns null when under both caps, or a user-facing
+     * message naming whichever cap was hit first (per-user checked before global, so a
+     * single over-quota user never masks the real reason with the global message).
+     */
+    private function checkAiReviewQuota(int $userId): ?string {
+        $u = $this->db->prepare("SELECT COUNT(*) FROM report_card_ai_reviews WHERE user_id=? AND created_at >= NOW() - INTERVAL 24 HOUR");
+        $u->execute([$userId]);
+        if ((int) $u->fetchColumn() >= self::MAX_RUNS_PER_USER_PER_DAY) {
+            return 'You\'ve reached the limit of ' . self::MAX_RUNS_PER_USER_PER_DAY . ' AI reviews per 24 hours. Try again later.';
+        }
+        $g = $this->db->query("SELECT COUNT(*) FROM report_card_ai_reviews WHERE created_at >= NOW() - INTERVAL 24 HOUR");
+        if ((int) $g->fetchColumn() >= self::MAX_RUNS_GLOBAL_PER_DAY) {
+            return 'The daily limit for AI reviews across all accounts has been reached. Try again tomorrow.';
+        }
+        return null;
     }
 
     private function reviewById(int $reviewId): array {

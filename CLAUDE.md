@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-02 (v3.34.0 — Multi-account hardening Phase 1: fixed a confirmed cross-user write in update_trade, plus three smaller hygiene fixes)
+**Last Updated:** 2026-12-02 (v3.35.0 — email works end to end: Gmail SMTP, password reset, resend-verification throttle, registration gate defaulting closed, AI review cost cap)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.34.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.35.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -972,6 +972,112 @@ the calculator flow) verified by re-reading the full changed method end to end �
 existing branch is untouched except the new guards, which only add an early, clearly-worded
 exit for exactly the cases described above.
 
+### Email: verification resend, password reset, Gmail SMTP, registration gate (v3.35.0)
+
+A Stage 1 read-only diagnosis (that turn, no code changes) found the real reason
+verification/reset email never actually sent: `includes/auth.php::smtpSend()` hardcoded
+`ssl://fundedcontrol.com:465` — this app's own web server's hostname, resolving to its own
+Hetzner IP, not a mail server. Public DNS for `fundedcontrol.com` showed only Namecheap's
+free Email Forwarding (MX → `eforward*.registrar-servers.com`, SPF authorizing only that
+same forwarding infra, no DMARC, no discoverable DKIM) — nothing capable of outbound
+authenticated SMTP existed at all. All three SMTP ports (25/465/587) were confirmed
+externally unreachable on the VPS at diagnosis time.
+
+**Sending provider, Acrob's choice**: Gmail SMTP (`smtp.gmail.com:587`, STARTTLS, an app
+password), from `fundedcontroll@gmail.com` — not the originally-discussed Namecheap Private
+Email, which stays a documented option for later. `smtpSend()` now reads six config.php
+constants instead of hardcoding anything, so switching provider (e.g. to Brevo later) needs
+zero code changes:
+
+| Constant | Meaning | Current (Gmail) value |
+|---|---|---|
+| `MAIL_HOST` | SMTP server | `smtp.gmail.com` |
+| `MAIL_PORT` | SMTP port | `587` |
+| `MAIL_ENCRYPTION` | `'tls'` (STARTTLS, upgrades an initially-plaintext connection — RFC 3207 requires a second EHLO immediately after the handshake, since the server's capability list is only trustworthy once encrypted) or `'ssl'` (implicit TLS from the first byte, port 465) | `tls` |
+| `MAIL_USERNAME` | SMTP AUTH LOGIN username | `fundedcontroll@gmail.com` |
+| `MAIL_PASSWORD` | SMTP AUTH LOGIN password | (the Gmail app password) |
+| `MAIL_FROM` | envelope/header `From:` address | `fundedcontroll@gmail.com` |
+
+`MAIL_USERNAME` and `MAIL_FROM` are deliberately two separate constants even though they're
+the same address today — Brevo (and most transactional providers) hand out an SMTP login
+that doesn't match the sender address at all, so reusing one constant for both would break
+on that switch. Any of `MAIL_HOST`/`MAIL_USERNAME`/`MAIL_PASSWORD`/`MAIL_FROM` missing from
+config.php makes `smtpSend()` log and return false immediately, same `defined()`-guard
+convention `ReportCardAiController`'s own `ANTHROPIC_API_KEY` check already uses — never a
+fatal undefined-constant error. Failures are now logged as `SMTP {stage} failed: to=...
+code=... detail=...` — the stage (connect/starttls/auth/send), the recipient, the SMTP
+response's own leading 3-digit code pulled out explicitly, and up to 200 chars of the
+response text — never the password, never the raw AUTH LOGIN base64 exchange.
+
+**Password reset** (`forgot-password.php`, `reset-password.php`, both new) — generic "if an
+account exists and is verified" response either way, reusing `sendPasswordResetEmail()`
+unchanged (no second mail path). `includes/auth.php::createPasswordResetToken()`/
+`consumePasswordResetToken()` are the whole lifecycle: a random token (`generateToken()`,
+same as email verification), only its SHA-256 hash stored (`password_reset_tokens`,
+migration `2026_12_02_0002`), 1-hour default expiry, single-use (marked used at the moment
+it's looked up — but only once the *new password itself* has already passed validation on
+`reset-password.php`'s side, so a mistyped confirmation doesn't burn a link that was never
+actually used to reset anything), and "newest token only" (every existing unused row for
+that user is deleted before the new one is inserted). The new password is hashed with
+`password_hash($password, PASSWORD_DEFAULT)` — the exact same call `register.php` already
+uses. The reset link's base URL is `SITE_URL` (existing config constant) — `auth.php`'s
+`sendPasswordResetEmail()` already built it this way before this release; it just never had
+a real `reset-password.php` to point at. Unverified accounts are never sent a reset email —
+same check as the resend-verification feature below.
+
+**Resend verification email** (`login.php`) — a `<details>`-collapsed secondary form (no JS
+needed), open automatically when a login attempt itself reveals the account is unverified.
+Generic response regardless of whether the account exists, is already verified, or was
+throttled. Throttled to one send per account per 5 minutes
+(`includes/auth.php::shouldThrottleResend()`, pure/no-DB) against the new
+`users.verification_sent_at` column (migration `2026_12_02_0001`) — which `register.php`'s
+own initial send now also sets, so a resend click moments after signing up is throttled the
+same way a second resend click would be. Reuses the account's existing `verification_token`
+rather than minting a new one, so an old, unclicked verification email keeps working after a
+resend instead of silently becoming invalid.
+
+**Registration gate** — `REGISTRATION_MODE` (`'closed'` | `'invite'` | `'open'`), read via
+`defined()` and defaulting to **`'closed'`** whenever the constant is missing or set to
+anything unrecognised — a typo'd config value fails closed, never silently open. Chosen
+because the `users` table already showed a bot-style random-username signup (2026-11-09) and
+Acrob is running a small group, not open public sign-up (confirmed in conversation — Phase 2
+scope was deliberately narrowed on that basis). `'invite'` mode additionally requires
+`REGISTRATION_INVITE_CODE` to be set and matched (`hash_equals()`, constant-time compare) —
+built but not Acrob's current choice; today's live config needs no new constant at all to
+stay closed, since that's the default with nothing set.
+
+**AI review cost cap** (`ReportCardAiController`, the Phase 2 item carried over from the
+multi-account hardening work) — `checkAiReviewQuota()` runs, and the slot is reserved (the
+`report_card_ai_reviews` row inserted as `'running'`), **before** `callAnthropic()` is ever
+called — a request over either cap never reaches the API. `MAX_RUNS_PER_USER_PER_DAY = 3`
+(the briefing's own exact number) and `MAX_RUNS_GLOBAL_PER_DAY = 50` (no number was specified
+for the global backstop — 50 is a judgment call, cheap to change, not a quoted spec). Both
+are plain class constants, matching every other tunable limit already in this codebase
+(`MAX_BLOCKS`, `MIN_RANKED_TRADES`, `MAX_SANE_RISK_PCT`, ...) rather than new config.php
+constants — config.php is for credentials/infra, not day-to-day product limits. Counts every
+row in the rolling 24h window regardless of status (running/complete/failed) — a failed or
+still-running row already reserved its slot the moment it was inserted; this is "slot
+reserved," not "successful calls only." `runFor()` itself holds this check (not just the two
+session-authenticated entry points), so `report_card_cron.php`'s own direct calls respect it
+too. A quota rejection returns the same `{status:'failed', error_message}` shape a real
+Anthropic API failure already returns — `js/report-card.js` already renders that correctly,
+and `report_card_cron.php`'s loop already only reads `$result['status']`, so neither caller
+needed a code change for this. One accepted gap: two near-simultaneous requests could both
+pass the count check before either INSERTs (a TOCTOU) — acceptable for a feature one person
+triggers by clicking one button, not worth a locking transaction for.
+
+**Tested**: `app/tests/password_reset_token_lifecycle.php` (14/14, `php app/tests/
+password_reset_token_lifecycle.php`) — no real database, no network (a fake PDO subclass
+stands in for `password_reset_tokens`). Covers every case the briefing named by name: a valid
+token consumed once, the same token reused a second time (rejected), an unknown/wrong token,
+an expired one (negative TTL — already in the past the instant it's created, no clock
+mocking needed), newest-token-only (a second request invalidates the first), two different
+users' tokens never colliding, and the 5-minute resend throttle at 60s/299s/300s/400s
+boundaries. **Could not test the real SMTP send or anything against a real MySQL database**
+— neither is reachable from this environment, stated plainly rather than implied; Acrob's own
+live check (a reset email to a real inbox, then the full flow) is the real verification this
+needs. `php -l` clean on every changed/new file.
+
 ## 2. ARCHITECTURE — MODULAR BACKEND
 
 ### The Core Principle
@@ -1050,9 +1156,20 @@ several incidents.
 
 ```sql
 users: id, username, password, display_name, avatar_color, bio, email, email_verified,
-  verification_token, created_at, onboarding_completed
+  verification_token, verification_sent_at, created_at, onboarding_completed
   -- account_balance/starting_balance/max_drawdown_pct/daily_loss_limit/risk_per_trade_pct/
   -- prop_firm/challenge_phase are legacy; new data uses `challenges`.
+  -- verification_sent_at (v3.35.0) — last time a verification email was attempted for
+  -- this account (register.php's own initial send counts), regardless of whether it
+  -- succeeded — the one thing login.php's "Resend verification email" throttles against
+  -- (includes/auth.php::shouldThrottleResend(), 5-minute window). NULL = never attempted.
+
+password_reset_tokens: id, user_id, token_hash, created_at, expires_at, used_at (v3.35.0)
+  -- Only the SHA-256 hash of a reset token is ever stored. "Newest token only" is
+  -- enforced in code (includes/auth.php::createPasswordResetToken() deletes every
+  -- existing unused row for that user_id before inserting), not by a UNIQUE constraint —
+  -- a USED or EXPIRED row deliberately stays as a thin audit trail; only ever one
+  -- *unused, unexpired* row can exist per user at a time by construction.
 
 challenges: id, user_id, name, prop_firm, challenge_phase, starting_balance,
   max_drawdown_pct, daily_loss_limit, risk_per_trade_pct, profit_target_pct,
@@ -1496,7 +1613,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.34.0
+Current Version: v3.35.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

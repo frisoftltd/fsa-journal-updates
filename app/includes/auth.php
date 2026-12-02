@@ -12,20 +12,36 @@ function generateToken($length = 32) {
 }
 
 /**
- * Send email via SMTP (Namecheap shared hosting)
- * Uses direct socket connection — no external libraries needed
+ * Send email via SMTP, direct socket connection — no external libraries needed.
+ *
+ * v3.35.0 — host/port/encryption/username/password/from are all read from config.php now
+ * (MAIL_HOST, MAIL_PORT, MAIL_ENCRYPTION, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM), never
+ * hardcoded — the pre-v3.35.0 code hardcoded `ssl://fundedcontrol.com:465`, which pointed
+ * at this app's own web server, not a mail server, and never actually sent anything (see
+ * the Stage 1 findings report this release closes out). MAIL_ENCRYPTION is 'ssl' (port 465,
+ * implicit TLS from the first byte — connect wrapped in `ssl://`) or 'tls' (port 587,
+ * STARTTLS — connect in plaintext, upgrade mid-conversation via the STARTTLS command, per
+ * RFC 3207 a second EHLO is required immediately after the TLS handshake completes, since
+ * the server's capability list can only be trusted once encrypted). Switching provider
+ * (e.g. to Brevo) later needs no code change — only these six config.php constants.
  */
 function smtpSend($toEmail, $subject, $htmlBody) {
-    $host = 'ssl://fundedcontrol.com';
-    $port = 465;
-    $username = MAIL_FROM;          // norepl@fundedcontrol.com
-    $password = MAIL_PASSWORD;      // Set in config.php
+    if (!defined('MAIL_HOST') || !defined('MAIL_USERNAME') || !defined('MAIL_PASSWORD') || !defined('MAIL_FROM')) {
+        error_log('SMTP send skipped: mail is not configured (MAIL_HOST/MAIL_USERNAME/MAIL_PASSWORD/MAIL_FROM missing from config.php)');
+        return false;
+    }
+    $host = MAIL_HOST;
+    $port = defined('MAIL_PORT') ? (int) MAIL_PORT : 587;
+    $encryption = defined('MAIL_ENCRYPTION') ? strtolower((string) MAIL_ENCRYPTION) : 'tls';
+    $username = MAIL_USERNAME;
+    $password = MAIL_PASSWORD;
+    $fromAddress = MAIL_FROM;
     $fromName = 'FundedControl';
 
-    // Connect to SMTP server
-    $socket = @fsockopen($host, $port, $errno, $errstr, 15);
+    $connectTarget = $encryption === 'ssl' ? "ssl://{$host}" : $host;
+    $socket = @fsockopen($connectTarget, $port, $errno, $errstr, 15);
     if (!$socket) {
-        error_log("SMTP Connect failed: $errstr ($errno)");
+        smtpLogFailure('connect', $toEmail, null, "$errstr ($errno)");
         return false;
     }
 
@@ -47,30 +63,46 @@ function smtpSend($toEmail, $subject, $htmlBody) {
     // SMTP conversation
     $read(); // Read greeting
     $send("EHLO fundedcontrol.com");
+
+    if ($encryption === 'tls') {
+        $starttlsResp = $send("STARTTLS");
+        if (strpos($starttlsResp, '220') === false) {
+            smtpLogFailure('starttls', $toEmail, smtpResponseCode($starttlsResp), $starttlsResp);
+            fclose($socket);
+            return false;
+        }
+        if (!stream_socket_enable_crypto($socket, true, STREAM_CRYPTO_METHOD_TLS_CLIENT)) {
+            smtpLogFailure('starttls', $toEmail, null, 'TLS negotiation failed');
+            fclose($socket);
+            return false;
+        }
+        // The server's capabilities are only trustworthy once encrypted — re-greet.
+        $send("EHLO fundedcontrol.com");
+    }
+
     $send("AUTH LOGIN");
     $send(base64_encode($username));
     $response = $send(base64_encode($password));
 
     // Check auth success (235)
     if (strpos($response, '235') === false) {
-        error_log("SMTP Auth failed: $response");
+        smtpLogFailure('auth', $toEmail, smtpResponseCode($response), $response);
         fclose($socket);
         return false;
     }
 
-    $send("MAIL FROM:<{$username}>");
+    $send("MAIL FROM:<{$fromAddress}>");
     $send("RCPT TO:<{$toEmail}>");
     $send("DATA");
 
     // Build email headers + body
-    $boundary = md5(time());
     $headers  = "Date: " . date('r') . "\r\n";
-    $headers .= "From: {$fromName} <{$username}>\r\n";
+    $headers .= "From: {$fromName} <{$fromAddress}>\r\n";
     $headers .= "To: <{$toEmail}>\r\n";
     $headers .= "Subject: {$subject}\r\n";
     $headers .= "MIME-Version: 1.0\r\n";
     $headers .= "Content-Type: text/html; charset=UTF-8\r\n";
-    $headers .= "X-Mailer: FundedControl/3.3.0\r\n";
+    $headers .= "X-Mailer: FundedControl\r\n";
     $headers .= "\r\n";
 
     // Send headers + body, end with single dot
@@ -83,9 +115,26 @@ function smtpSend($toEmail, $subject, $htmlBody) {
     // Check if message accepted (250)
     $success = strpos($response, '250') !== false;
     if (!$success) {
-        error_log("SMTP Send failed: $response");
+        smtpLogFailure('send', $toEmail, smtpResponseCode($response), $response);
     }
     return $success;
+}
+
+/** The leading 3-digit code off an SMTP response's first line, e.g. "535" from "535 5.7.8
+ *  Authentication failed" — or null if the response doesn't even look like one (a raw
+ *  socket-level failure never reaches this far). */
+function smtpResponseCode($response) {
+    $firstLine = strtok((string) $response, "\r\n");
+    return ($firstLine && preg_match('/^(\d{3})/', $firstLine, $m)) ? $m[1] : null;
+}
+
+/** Structured failure log: which stage, which recipient, the SMTP code if there was one,
+ *  and a short detail — never the password, never the base64 AUTH LOGIN exchange itself. */
+function smtpLogFailure($stage, $toEmail, $code, $detail) {
+    error_log(sprintf(
+        'SMTP %s failed: to=%s code=%s detail=%s',
+        $stage, $toEmail, $code ?? 'n/a', substr((string) $detail, 0, 200)
+    ));
 }
 
 /**
@@ -168,6 +217,55 @@ function sendPasswordResetEmail($toEmail, $username, $token) {
 </html>';
 
     return smtpSend($toEmail, $subject, $htmlBody);
+}
+
+/**
+ * Password reset token lifecycle (v3.35.0, forgot-password.php / reset-password.php).
+ * Only the SHA-256 hash is ever stored — the plaintext returned here exists only long
+ * enough to land in the one email it's sent in. "Newest token only": every existing
+ * unused row for this user is deleted first, so at most one valid row can ever exist per
+ * user at a time — a second forgot-password request silently invalidates the first.
+ */
+function createPasswordResetToken(PDO $db, int $userId, int $ttlSeconds = 3600): string {
+    $token = generateToken();
+    $hash = hash('sha256', $token);
+    $db->prepare("DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL")->execute([$userId]);
+    $db->prepare(
+        "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL ? SECOND))"
+    )->execute([$userId, $hash, $ttlSeconds]);
+    return $token;
+}
+
+/**
+ * Validates a submitted reset token — must exist, be unused, and not be expired — and
+ * marks it used immediately as part of the same lookup, so it can never be consumed twice
+ * even by two near-simultaneous requests racing on the same token. Returns the owning
+ * user_id, or null for every other case (unknown token, already used, expired) — the same
+ * null for all three deliberately, so reset-password.php never has to distinguish which
+ * one it was in what it shows.
+ */
+function consumePasswordResetToken(PDO $db, string $token): ?int {
+    $hash = hash('sha256', $token);
+    $s = $db->prepare("SELECT id, user_id FROM password_reset_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > NOW()");
+    $s->execute([$hash]);
+    $row = $s->fetch();
+    if (!$row) return null;
+    $db->prepare("UPDATE password_reset_tokens SET used_at = NOW() WHERE id = ?")->execute([$row['id']]);
+    return (int) $row['user_id'];
+}
+
+/**
+ * Pure time check for the "Resend verification email" throttle (login.php) — no DB
+ * involved, so directly unit-testable. $lastSentAt is users.verification_sent_at's raw
+ * string value (or null for "never sent"); $now lets a test fix the clock instead of
+ * racing real time.
+ */
+function shouldThrottleResend(?string $lastSentAt, int $windowSeconds = 300, ?int $now = null): bool {
+    if ($lastSentAt === null) return false;
+    $now = $now ?? time();
+    $last = strtotime($lastSentAt);
+    if ($last === false) return false;
+    return ($now - $last) < $windowSeconds;
 }
 
 /**

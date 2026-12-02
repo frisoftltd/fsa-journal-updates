@@ -16,6 +16,79 @@ let _calcChallenges = [];
 const CALC_CUSTOM_VALUE = '__custom__';
 const CALC_CUSTOM_CAPITAL_KEY = 'fc_calc_custom_capital';
 
+// v3.33.0 — Custom capital's own risk ladder/flat % are fully independent of any real
+// challenge's risk_ladder_tiers (never borrowed from one, unlike v3.32.0). Persisted the
+// same way as the capital figure above — calculator-only, never sent anywhere but this
+// one preview call.
+const CALC_CUSTOM_LADDER_KEY = 'fc_calc_custom_ladder';
+const CALC_CUSTOM_FLAT_RISK_KEY = 'fc_calc_custom_flat_risk';
+const CALC_DEFAULT_LADDER = [{from:0, risk_pct:0.25}, {from:9250, risk_pct:0.5}, {from:9500, risk_pct:1}];
+const CALC_CUSTOM_LADDER_EMPTY_TEXT = 'No custom ladder entered — add tiers above, or type a flat risk % to use for every balance.';
+
+let _calcCustomLadderRows = [{from:'', risk_pct:''}];
+
+function loadCalcCustomLadderFromStorage(){
+    try {
+        const raw = localStorage.getItem(CALC_CUSTOM_LADDER_KEY);
+        if (!raw) return [{from:'', risk_pct:''}];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed) || !parsed.length) return [{from:'', risk_pct:''}];
+        return parsed.map(r => ({from: r.from ?? '', risk_pct: r.risk_pct ?? ''}));
+    } catch (e) {
+        return [{from:'', risk_pct:''}];
+    }
+}
+
+function saveCalcCustomLadderToStorage(){
+    const toSave = _calcCustomLadderRows.filter(r => r.from !== '' || r.risk_pct !== '');
+    try { localStorage.setItem(CALC_CUSTOM_LADDER_KEY, JSON.stringify(toSave)); } catch (e) { /* ignore -- ladder just won't persist across reloads */ }
+}
+
+// Only called on a structural change (add/remove/load default) — rebuilding every row's
+// DOM node on every keystroke drops focus mid-type (same bug class as v3.29.1's tile
+// grid). A plain keystroke goes through updateCalcCustomLadderRow() instead, which only
+// mutates state.
+function renderCalcCustomLadderRows(){
+    const wrap = document.getElementById('calc-custom-ladder-rows');
+    wrap.innerHTML = _calcCustomLadderRows.map((row, i) => `
+        <div style="display:flex;gap:8px;align-items:center">
+            <input type="number" step="0.01" placeholder="From $" value="${row.from}" oninput="updateCalcCustomLadderRow(${i},'from',this.value)" style="flex:1">
+            <input type="number" step="0.01" placeholder="Risk %" value="${row.risk_pct}" oninput="updateCalcCustomLadderRow(${i},'risk_pct',this.value)" style="flex:1">
+            <button type="button" class="btn" style="padding:4px 10px" onclick="removeCalcCustomLadderRow(${i})" title="Remove tier">×</button>
+        </div>
+    `).join('');
+}
+
+function updateCalcCustomLadderRow(idx, field, value){
+    if (!_calcCustomLadderRows[idx]) return;
+    _calcCustomLadderRows[idx][field] = value;
+    scheduleCalcUpdate();
+}
+
+function addCalcCustomLadderRow(){
+    _calcCustomLadderRows.push({from:'', risk_pct:''});
+    renderCalcCustomLadderRows();
+    scheduleCalcUpdate();
+}
+
+// Minimum one tier (per the briefing) — removing the last row just clears it instead of
+// leaving an empty list with no way to start typing again without "+ Add tier".
+function removeCalcCustomLadderRow(idx){
+    if (_calcCustomLadderRows.length <= 1) {
+        _calcCustomLadderRows = [{from:'', risk_pct:''}];
+    } else {
+        _calcCustomLadderRows.splice(idx, 1);
+    }
+    renderCalcCustomLadderRows();
+    scheduleCalcUpdate();
+}
+
+function loadCalcCustomDefaultLadder(){
+    _calcCustomLadderRows = CALC_DEFAULT_LADDER.map(t => ({from: t.from, risk_pct: t.risk_pct}));
+    renderCalcCustomLadderRows();
+    scheduleCalcUpdate();
+}
+
 async function loadCalculator(){
     _calcChallenges = await api('get_challenges');
     const sel = document.getElementById('calc-challenge');
@@ -38,12 +111,19 @@ function onCalcChallengeChange(){
     const id = document.getElementById('calc-challenge').value;
     const customCapitalWrap = document.getElementById('calc-custom-capital-wrap');
     const customExtraWrap = document.getElementById('calc-custom-extra-wrap');
+    const customLadderWrap = document.getElementById('calc-custom-ladder-wrap');
 
     if (id === CALC_CUSTOM_VALUE) {
         customCapitalWrap.style.display = 'block';
         customExtraWrap.style.display = 'grid';
+        customLadderWrap.style.display = 'block';
         const saved = localStorage.getItem(CALC_CUSTOM_CAPITAL_KEY);
         if (saved) document.getElementById('calc-custom-capital').value = saved;
+        let savedFlat = '';
+        try { savedFlat = localStorage.getItem(CALC_CUSTOM_FLAT_RISK_KEY) || ''; } catch (e) { savedFlat = ''; }
+        document.getElementById('calc-custom-flat-risk').value = savedFlat;
+        _calcCustomLadderRows = loadCalcCustomLadderFromStorage();
+        renderCalcCustomLadderRows();
         document.getElementById('calc-leverage').value = '';
         document.getElementById('calc-risk-pct-manual').value = '';
         scheduleCalcUpdate();
@@ -52,6 +132,7 @@ function onCalcChallengeChange(){
 
     customCapitalWrap.style.display = 'none';
     customExtraWrap.style.display = 'none';
+    customLadderWrap.style.display = 'none';
     const ch = _calcChallenges.find(c => c.id == id);
     document.getElementById('calc-leverage').value = (ch && ch.default_leverage !== null && ch.default_leverage !== undefined) ? ch.default_leverage : '';
     // v3.27.2 — a manual risk % typed for one challenge's missing ladder has no reason
@@ -143,10 +224,10 @@ function renderOpenPositions(positions, emptyText){
 // didn't match this challenge's real one (see CLAUDE.md v3.17.0). Rendered straight from
 // risk_ladder_tiers via get_risk_status; the current tier (matching today's balance) is
 // highlighted, nothing else is inferred.
-function renderLadderTiers(tiers){
+function renderLadderTiers(tiers, emptyText){
     const wrap = document.getElementById('calc-ladder-tiers');
     if (!tiers || !tiers.length) {
-        wrap.innerHTML = '<div style="color:var(--text3);font-size:12px;padding:8px 0">No ladder configured for this challenge yet — set one in Edit Challenge → Risk Ladder, or enter Risk % manually below.</div>';
+        wrap.innerHTML = `<div style="color:var(--text3);font-size:12px;padding:8px 0">${emptyText || 'No ladder configured for this challenge yet — set one in Edit Challenge → Risk Ladder, or enter Risk % manually below.'}</div>`;
         return;
     }
     wrap.innerHTML = tiers.map(t => {
@@ -173,7 +254,7 @@ function renderCalcOutputs(r){
         return;
     }
     el.innerHTML = `
-        <div style="margin-bottom:12px"><div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Risk${r.risk_pct_source==='manual'?' <span style="color:var(--orange)">(manual %)</span>':''}</div><div style="font-family:var(--font-head);font-size:28px;color:var(--red)">${r.risk_usd!=null?'$'+r.risk_usd.toFixed(2):'—'}</div></div>
+        <div style="margin-bottom:12px"><div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Risk${(r.risk_pct_source==='manual'||r.risk_pct_source==='flat')?` <span style="color:var(--orange)">(${r.risk_pct_source==='flat'?'flat %':'manual %'})</span>`:''}</div><div style="font-family:var(--font-head);font-size:28px;color:var(--red)">${r.risk_usd!=null?'$'+r.risk_usd.toFixed(2):'—'}</div></div>
         <div style="height:1px;background:var(--border);margin:12px 0"></div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;text-align:left">
             <div style="background:var(--bg3);border-radius:8px;padding:12px"><div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Position</div><div style="font-family:var(--font-head);font-size:20px;color:var(--green)">${r.position_usd!=null?'$'+r.position_usd.toFixed(2):'—'}</div></div>
@@ -219,6 +300,8 @@ function renderCalcCustomPlaceholders(){
 // risk %/margin-in-use/available-margin/ladder tiers, computed even with no stop % typed
 // yet) and the stop%-dependent sizing outputs, in one call — there's no separate
 // get_risk_status equivalent for a capital with no real challenge_id behind it.
+// v3.33.0 — Risk % now comes entirely from the typed ladder/flat % below the capital
+// inputs, never from a real challenge's own ladder (see CLAUDE.md v3.33.0 for why).
 async function runCustomCalcUpdate(){
     renderCalcCustomPlaceholders();
 
@@ -227,21 +310,33 @@ async function runCustomCalcUpdate(){
     const capital = parseFloat(capitalRaw);
     const valid = capitalRaw !== '' && !isNaN(capital) && capital > 0;
     document.getElementById('calc-custom-capital-hint').style.display = valid ? 'none' : 'block';
+    const ladderHint = document.getElementById('calc-custom-ladder-hint');
 
     if (!valid) {
         document.getElementById('calc-balance-display').textContent = '—';
         document.getElementById('calc-balance-day-start-display').textContent = 'Start of day (tier basis): —';
         document.getElementById('calc-margin-in-use-display').textContent = '—';
         document.getElementById('calc-available-margin-display').textContent = '—';
+        document.getElementById('calc-risk-pct-label').textContent = 'Risk %';
         document.getElementById('calc-risk-pct-display').textContent = '—';
         document.getElementById('calc-risk-pct-display').style.display = 'block';
-        document.getElementById('calc-risk-pct-manual-wrap').style.display = 'none';
-        renderLadderTiers([]);
+        ladderHint.style.display = 'none';
+        renderLadderTiers([], CALC_CUSTOM_LADDER_EMPTY_TEXT);
         renderCalcOutputs(null);
         return;
     }
 
     localStorage.setItem(CALC_CUSTOM_CAPITAL_KEY, capitalRaw);
+    const flatRiskRaw = document.getElementById('calc-custom-flat-risk').value;
+    try { localStorage.setItem(CALC_CUSTOM_FLAT_RISK_KEY, flatRiskRaw); } catch (e) { /* ignore -- flat % just won't persist across reloads */ }
+    saveCalcCustomLadderToStorage();
+
+    // Only fully-filled rows are sent — normalizeCustomLadder() (helpers.php) still
+    // re-validates everything server-side, this just skips a row the trader hasn't
+    // finished typing yet.
+    const ladderPayload = _calcCustomLadderRows
+        .filter(r => r.from !== '' && r.risk_pct !== '' && !isNaN(parseFloat(r.from)) && !isNaN(parseFloat(r.risk_pct)))
+        .map(r => ({from: parseFloat(r.from), risk_pct: parseFloat(r.risk_pct)}));
 
     const payload = {
         capital: capitalRaw,
@@ -250,7 +345,8 @@ async function runCustomCalcUpdate(){
         stop_pct: document.getElementById('calc-stop-pct').value,
         leverage: document.getElementById('calc-leverage').value,
         entry: document.getElementById('calc-entry').value,
-        manual_risk_pct: document.getElementById('calc-risk-pct-manual').value,
+        flat_risk_pct: flatRiskRaw,
+        ladder: ladderPayload,
     };
     const r = await api('custom_risk_preview', 'POST', payload);
     if (!r || r.error) { renderCalcOutputs(null); return; }
@@ -260,13 +356,23 @@ async function runCustomCalcUpdate(){
     document.getElementById('calc-margin-in-use-display').textContent = '$' + r.margin_in_use.toFixed(2);
     document.getElementById('calc-available-margin-display').textContent = '$' + r.available_margin.toFixed(2);
 
-    const noLadder = !r.ladder_tiers || !r.ladder_tiers.length;
-    const currentTier = (r.ladder_tiers || []).find(t => t.is_current);
-    document.getElementById('calc-risk-pct-label').textContent = noLadder ? 'Risk %' : 'Risk % (ladder, auto)';
-    document.getElementById('calc-risk-pct-display').style.display = noLadder ? 'none' : 'block';
-    document.getElementById('calc-risk-pct-manual-wrap').style.display = noLadder ? 'block' : 'none';
-    document.getElementById('calc-risk-pct-display').textContent = currentTier ? currentTier.risk_pct + '%' : '—';
-    renderLadderTiers(r.ladder_tiers);
+    document.getElementById('calc-risk-pct-label').textContent = r.risk_pct_source === 'flat' ? 'Risk % (flat)' : (r.risk_pct_source === 'ladder' ? 'Risk % (ladder, auto)' : 'Risk %');
+    document.getElementById('calc-risk-pct-display').style.display = 'block';
+    document.getElementById('calc-risk-pct-display').textContent = r.risk_pct != null ? r.risk_pct + '%' : '—';
+    renderLadderTiers(r.ladder_tiers, CALC_CUSTOM_LADDER_EMPTY_TEXT);
+
+    // Combines the "no risk source at all" hint with any non-blocking server-side
+    // validation warnings (out-of-range %, auto-fixed $0 floor, etc.) in one place.
+    const hints = [];
+    if (r.risk_pct == null) hints.push('Add a risk % or ladder');
+    if (r.warnings && r.warnings.length) hints.push(...r.warnings);
+    if (hints.length) {
+        ladderHint.textContent = hints.join(' • ');
+        ladderHint.style.color = r.risk_pct == null ? 'var(--text3)' : 'var(--orange)';
+        ladderHint.style.display = 'block';
+    } else {
+        ladderHint.style.display = 'none';
+    }
 
     const stopPct = document.getElementById('calc-stop-pct').value;
     if (!stopPct || parseFloat(stopPct) <= 0) { renderCalcOutputs(null); return; }

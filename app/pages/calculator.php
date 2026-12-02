@@ -52,6 +52,23 @@
             <input type="number" id="calc-custom-max-drawdown" step="0.01" placeholder="optional" oninput="scheduleCalcUpdate()">
           </div>
         </div>
+        <!-- v3.33.0 — Custom capital's own risk ladder, fully independent of any real
+             challenge's risk_ladder_tiers rows. "From balance" only — each tier's upper
+             bound is implicitly the next tier's own From, so there's no gap/overlap to
+             create. Flat risk % is the shortcut when the ladder below is left empty. -->
+        <div id="calc-custom-ladder-wrap" style="display:none;margin-bottom:14px">
+          <div class="form-group" style="margin-bottom:10px">
+            <label>Flat risk % <span style="font-weight:400;color:var(--text3)">— used only if the ladder below is empty</span></label>
+            <input type="number" id="calc-custom-flat-risk" step="0.01" placeholder="e.g. 0.5" oninput="scheduleCalcUpdate()">
+          </div>
+          <label>Custom risk ladder <span style="font-weight:400;color:var(--text3)">— optional, wins over flat % when filled in</span></label>
+          <div id="calc-custom-ladder-rows" style="display:flex;flex-direction:column;gap:6px;margin:6px 0"></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn" onclick="addCalcCustomLadderRow()">+ Add tier</button>
+            <button type="button" class="btn" onclick="loadCalcCustomDefaultLadder()">Load default ladder</button>
+          </div>
+          <div id="calc-custom-ladder-hint" style="font-size:10px;color:var(--text3);margin-top:8px;display:none"></div>
+        </div>
         <!-- Balance/Margin in Use/Available Margin — always visible, even during a
              trade-limits STOP (v3.17.1 §3). Risk % is stop%-independent too (ladder tier
              only needs balance), so it stays here rather than inside the STOP-hidden

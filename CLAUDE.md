@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-02 (v3.32.0 — Risk Calculator "Custom capital" mode: size a trade against a typed capital figure with no challenge behind it at all)
+**Last Updated:** 2026-12-02 (v3.33.0 — Custom capital gets its own independent risk ladder, no longer borrowed from Bitfunded Altcoin or any other challenge)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.32.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.33.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -813,22 +813,15 @@ Reflection, same "no DB, no network" convention as `includes/backtest_engine.php
 `tests/gate1_parity.js`. 9/9 assertions, including the exact row-122 shape and its
 positive-R analogue. No data touched — code-only patch.
 
-### Risk Calculator: "Custom capital" mode (v3.32.0)
+### Risk Calculator: "Custom capital" mode (v3.32.0, Risk % reworked in v3.33.0)
 
 New entry at the bottom of the Challenge dropdown (`__custom__`, separated from the real
 challenges by a disabled divider option) — sizes a trade against a typed capital figure
 with no challenge behind it at all, for "what if my account were $X" questions outside
 any real challenge.
 
-**Risk %** still comes from `helpers.php::ladderTierForBalance()` — reused, never
-duplicated — against whichever real challenge currently has an active ladder (today,
-only Bitfunded Altcoin; `CalculatorController::customRiskPreview()` discovers this
-dynamically via a `risk_ladder_tiers`/`challenges` join rather than hardcoding a name or
-id, so it keeps working if the ladder editor (v3.27.2) is used on a different challenge
-later). Zero challenges with an active ladder falls back to the same one-shot
-`manual_risk_pct` entry `autoRiskPreview()` already established for that case. The tier
-list itself is rendered via a new `helpers.php::ladderTiersForDisplay()`, extracted from
-`getRiskStatus()`'s own inline version so both call sites share one implementation.
+**Risk %** — **superseded by v3.33.0 below**: this release borrowed whichever real
+challenge had an active ladder (only Bitfunded Altcoin); it no longer does that at all.
 
 **Margin in Use** defaults to `$0` (no challenge, no open trades to sum) with an
 optional "Margin already in use ($)" input. **Room to Fail** needed a choice between
@@ -842,6 +835,63 @@ previously-selected challenge last showed. **"Use in Trade Form →"** needed no
 it only ever took a computed `margin_usd`, never a `challenge_id`, so it already opens
 the trade form against the user's real active challenge with the custom-sized margin
 pre-filled.
+
+### Custom capital gets its own independent risk ladder (v3.33.0)
+
+v3.32.0's Custom capital mode borrowed Risk % from whichever real challenge had an
+active ladder — Acrob's point: Custom capital should be fully independent, with its own
+ladder, not tied to Bitfunded Altcoin's. `CalculatorController::customRiskPreview()` no
+longer queries `challenges`/`risk_ladder_tiers` at all (zero DB calls in this method
+now) — Risk % comes entirely from a ladder typed in the UI (`js/calculator.js`'s new
+`calc-custom-ladder-wrap` block, below the capital inputs) or a flat risk % shortcut used
+only when that ladder is left empty. A non-empty ladder always wins over the flat %.
+
+**Ladder editor**: each row is just "From balance ($)" + "Risk %" — the next row's own
+From is implicitly the previous tier's upper bound, so there's no gap/overlap to create
+in the UI. `+ Add tier` / a `×` remove per row (minimum one row — removing the last one
+clears it instead of leaving an empty list), and a `Load default ladder` button that
+fills in the 0.25% / 0.5% / 1% template (`CALC_DEFAULT_LADDER` in `calculator.js`) rather
+than leaving the ladder blank by default — Acrob's own call, since that's the one real
+ladder (Bitfunded Altcoin's) he actually uses most. Typing a row only mutates in-memory
+state (`updateCalcCustomLadderRow()`); the row DOM is only rebuilt on add/remove/load-
+default, same "don't destroy focus mid-keystroke" fix v3.29.1 already established for
+the strategy-challenge tile grid.
+
+**One shared tier-selection rule, not two.** The actual "which tier matches this balance"
+logic (highest `lower_balance <= balance`) was extracted into a new pure
+`helpers.php::tierRiskPctForBalance(array $tiers, float $balance): ?float`.
+`ladderTierForBalance()` (real challenges, DB-backed) now delegates to it instead of its
+own copy of the loop — same SQL query, same external behavior, verified unchanged against
+Bitfunded Altcoin's documented live thresholds and the three challenges with zero ladder
+rows. `ladderTiersForDisplay()` (the Risk Rules panel's own tier-with-`is_current`
+renderer) now takes a tier array directly instead of querying DB itself, so Custom
+mode's own typed-and-validated ladder can reuse it too; `getRiskStatus()` was updated to
+fetch the rows itself first, no behavior change.
+
+**Server-side validation** (`helpers.php::normalizeCustomLadder()`) never rejects a typed
+ladder outright — it sorts ascending, clamps a negative "From" or an out-of-0–100-range
+Risk % (with a warning), drops an exact duplicate "From" (keeping the first), and forces
+the lowest tier to start at `$0` if it doesn't already. A Risk % over 5% is left exactly
+as typed but still flagged — valid, just unusual for a prop account. Every fix/flag comes
+back as a `warnings` string array, rendered in the ladder editor's own hint line alongside
+the "Add a risk % or ladder" message shown when neither a ladder nor a flat % resolves to
+anything.
+
+**Verification**: no live MySQL database or real browser is reachable from this
+environment. Verified instead with a standalone PHP assertion script (25/25) against the
+briefing's own worked example — ladder `0→0.25% / 9250→0.5% / 9500→1%`, capital
+5000/9300/10000 → 0.25%/0.5%/1%, Risk $12.50 at 5000 — plus every validation edge case
+(shuffled input, negative From, out-of-range %, >5% flag-not-block, duplicate From,
+non-zero lowest tier, empty input), and a throwaway `php -S` loopback hitting the real
+`customRiskPreview()` method directly (it needs no DB connection at all now) for
+ladder-only / flat-only / both-together (ladder wins) / neither / invalid-capital /
+margin-and-max-drawdown / high-risk-warning — all matched expected output exactly.
+`ladderTierForBalance()`'s own real-challenge behavior was confirmed unchanged by
+feeding `tierRiskPctForBalance()`/`ladderTiersForDisplay()` tier rows shaped exactly like
+Bitfunded Altcoin's documented live ladder and the three challenges with an empty one —
+not a live DB round-trip, since this PHP install has no SQLite driver and no local MySQL
+server to stand one up. Acrob should click through all four real challenges plus Custom
+mode once deployed.
 
 One new backend action, `custom_risk_preview` (`CalculatorController::customRiskPreview()`),
 handles both the always-visible status figures (balance/risk %/margin-in-use/available-
@@ -1376,7 +1426,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.32.0
+Current Version: v3.33.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

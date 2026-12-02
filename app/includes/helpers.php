@@ -381,10 +381,17 @@ function balanceAtDayStart(PDO $db, int $challengeId, string $tradeDate, ?int $e
  * correction to risk_ladder_tiers takes effect everywhere the next time each is called,
  * with nothing left to independently update by hand.
  */
-function ladderTierForBalance(PDO $db, int $challengeId, float $balance): ?float {
-    $s = $db->prepare("SELECT lower_balance, upper_balance, risk_pct FROM risk_ladder_tiers WHERE challenge_id=? AND active=1 ORDER BY lower_balance ASC");
-    $s->execute([$challengeId]);
-    foreach ($s->fetchAll() as $tier) {
+/**
+ * v3.33.0 — the actual "which tier matches this balance" rule (highest lower_balance <=
+ * balance; tiers are contiguous/non-overlapping, so checking against each one's own
+ * upper_balance picks the same single tier), extracted so ladderTierForBalance() (DB-
+ * backed, real challenges) and Custom capital mode's own typed ladder
+ * (CalculatorController::customRiskPreview(), no challenge_id at all) share one
+ * implementation instead of two copies of the same loop.
+ */
+function tierRiskPctForBalance(array $tiers, float $balance): ?float {
+    usort($tiers, fn($a, $b) => (float)$a['lower_balance'] <=> (float)$b['lower_balance']);
+    foreach ($tiers as $tier) {
         $lower = (float)$tier['lower_balance'];
         $upper = $tier['upper_balance'] !== null ? (float)$tier['upper_balance'] : null;
         if ($balance >= $lower && ($upper === null || $balance < $upper)) return (float)$tier['risk_pct'];
@@ -392,14 +399,18 @@ function ladderTierForBalance(PDO $db, int $challengeId, float $balance): ?float
     return null;
 }
 
+function ladderTierForBalance(PDO $db, int $challengeId, float $balance): ?float {
+    $s = $db->prepare("SELECT lower_balance, upper_balance, risk_pct FROM risk_ladder_tiers WHERE challenge_id=? AND active=1 ORDER BY lower_balance ASC");
+    $s->execute([$challengeId]);
+    return tierRiskPctForBalance($s->fetchAll(), $balance);
+}
+
 /**
- * v3.32.0 — the same active-tier rows + is_current flagging CalculatorController's
- * getRiskStatus() renders, extracted so customRiskPreview() (no real challenge to key
- * off) can reuse it against whichever challenge's ladder it's borrowing, one implementation.
+ * v3.32.0 — the same is_current flagging CalculatorController's getRiskStatus() renders.
+ * v3.33.0 — takes the tier rows directly instead of querying DB itself, so Custom mode's
+ * own typed ladder (never stored in risk_ladder_tiers) can reuse this too.
  */
-function ladderTiersForDisplay(PDO $db, int $challengeId, float $balance): array {
-    $lt = $db->prepare("SELECT lower_balance, upper_balance, risk_pct FROM risk_ladder_tiers WHERE challenge_id=? AND active=1 ORDER BY lower_balance ASC");
-    $lt->execute([$challengeId]);
+function ladderTiersForDisplay(array $tiers, float $balance): array {
     return array_map(function ($t) use ($balance) {
         $lower = (float)$t['lower_balance'];
         $upper = $t['upper_balance'] !== null ? (float)$t['upper_balance'] : null;
@@ -409,7 +420,54 @@ function ladderTiersForDisplay(PDO $db, int $challengeId, float $balance): array
             'risk_pct' => (float)$t['risk_pct'],
             'is_current' => $balance >= $lower && ($upper === null || $balance < $upper),
         ];
-    }, $lt->fetchAll());
+    }, $tiers);
+}
+
+/**
+ * v3.33.0 — Custom capital mode's typed ladder (`[{from, risk_pct}, ...]`, no upper
+ * bound typed — each tier's upper is the next tier's own lower) is never trusted as-is:
+ * sorted ascending, a negative "from" or out-of-0-100-range risk_pct is clamped, an exact
+ * duplicate "from" drops the later row, and the lowest tier is forced to start at $0 —
+ * every fix reported back as a non-blocking warning string, never a jsonError(), since a
+ * messy typed ladder is expected input here, not a bug. A risk_pct over 5% is left alone
+ * but still flagged, since it's valid, just unusual for a prop account.
+ */
+function normalizeCustomLadder(array $rows): array {
+    $warnings = [];
+    $tiers = [];
+    $seenFrom = [];
+    foreach ($rows as $row) {
+        if (!isset($row['from']) || $row['from'] === '' || !isset($row['risk_pct']) || $row['risk_pct'] === '') continue;
+        $from = (float)$row['from'];
+        $riskPct = (float)$row['risk_pct'];
+        if ($from < 0) {
+            $from = 0.0;
+            $warnings[] = 'A tier\'s From balance was negative — clamped to $0.';
+        }
+        if ($riskPct < 0 || $riskPct > 100) {
+            $riskPct = max(0.0, min(100.0, $riskPct));
+            $warnings[] = 'A tier\'s Risk % was outside 0–100 — clamped.';
+        } elseif ($riskPct > 5) {
+            $warnings[] = "A tier's Risk % of {$riskPct}% is unusually high — most prop accounts use under 5%.";
+        }
+        $key = round($from, 2);
+        if (isset($seenFrom[$key])) {
+            $warnings[] = "Duplicate From balance \${$key} — later tier dropped.";
+            continue;
+        }
+        $seenFrom[$key] = true;
+        $tiers[] = ['lower_balance' => $from, 'risk_pct' => $riskPct];
+    }
+    usort($tiers, fn($a, $b) => $a['lower_balance'] <=> $b['lower_balance']);
+    if ($tiers && $tiers[0]['lower_balance'] != 0.0) {
+        $warnings[] = 'Lowest tier didn\'t start at $0 — adjusted automatically.';
+        $tiers[0]['lower_balance'] = 0.0;
+    }
+    $n = count($tiers);
+    for ($i = 0; $i < $n; $i++) {
+        $tiers[$i]['upper_balance'] = $i < $n - 1 ? $tiers[$i + 1]['lower_balance'] : null;
+    }
+    return ['tiers' => $tiers, 'warnings' => $warnings];
 }
 
 /**

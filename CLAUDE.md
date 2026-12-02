@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-11-01 (v3.31.1 — narrowed the v3.31.0 sign-consistency guard: a fee-driven Win→net-negative is no longer flagged, only a Loss/negative-R landing net-positive)
+**Last Updated:** 2026-12-02 (v3.32.0 — Risk Calculator "Custom capital" mode: size a trade against a typed capital figure with no challenge behind it at all)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.31.1 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.32.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -813,6 +813,45 @@ Reflection, same "no DB, no network" convention as `includes/backtest_engine.php
 `tests/gate1_parity.js`. 9/9 assertions, including the exact row-122 shape and its
 positive-R analogue. No data touched — code-only patch.
 
+### Risk Calculator: "Custom capital" mode (v3.32.0)
+
+New entry at the bottom of the Challenge dropdown (`__custom__`, separated from the real
+challenges by a disabled divider option) — sizes a trade against a typed capital figure
+with no challenge behind it at all, for "what if my account were $X" questions outside
+any real challenge.
+
+**Risk %** still comes from `helpers.php::ladderTierForBalance()` — reused, never
+duplicated — against whichever real challenge currently has an active ladder (today,
+only Bitfunded Altcoin; `CalculatorController::customRiskPreview()` discovers this
+dynamically via a `risk_ladder_tiers`/`challenges` join rather than hardcoding a name or
+id, so it keeps working if the ladder editor (v3.27.2) is used on a different challenge
+later). Zero challenges with an active ladder falls back to the same one-shot
+`manual_risk_pct` entry `autoRiskPreview()` already established for that case. The tier
+list itself is rendered via a new `helpers.php::ladderTiersForDisplay()`, extracted from
+`getRiskStatus()`'s own inline version so both call sites share one implementation.
+
+**Margin in Use** defaults to `$0` (no challenge, no open trades to sum) with an
+optional "Margin already in use ($)" input. **Room to Fail** needed a choice between
+hiding it or an optional dollar input — chose the optional **"Max Drawdown ($)" input**:
+left blank, Room to Fail/Stops to Fail show `—`; typed, Room to Fail is that figure
+directly (there's no trade history in Custom mode to subtract losses from, so the full
+typed allowance IS the room) and Stops to Fail divides it by the computed Risk $, same
+as every other mode. The **header strip** (Today/Week/Losses today/Daily P&L) and **Open
+Positions** panel show dashes/an explanatory empty state instead of whatever the
+previously-selected challenge last showed. **"Use in Trade Form →"** needed no change —
+it only ever took a computed `margin_usd`, never a `challenge_id`, so it already opens
+the trade form against the user's real active challenge with the custom-sized margin
+pre-filled.
+
+One new backend action, `custom_risk_preview` (`CalculatorController::customRiskPreview()`),
+handles both the always-visible status figures (balance/risk %/margin-in-use/available-
+margin/ladder tiers — computed even before a stop % is typed) and the stop%-dependent
+sizing outputs in one call, since there's no real challenge_id to split a status call
+from a preview call the way `getRiskStatus()`/`autoRiskPreview()` do for a real
+challenge. The last typed capital is remembered via `localStorage` key
+`fc_calc_custom_capital` (restored when Custom capital is re-selected) — calculator-only,
+nothing written to the database. No schema change, no migration.
+
 ## 2. ARCHITECTURE — MODULAR BACKEND
 
 ### The Core Principle
@@ -1337,7 +1376,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.31.1
+Current Version: v3.32.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

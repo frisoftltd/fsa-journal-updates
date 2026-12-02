@@ -221,6 +221,81 @@ class CalculatorController {
     }
 
     /**
+     * v3.32.0 — "Custom capital" mode on the Risk Calculator: sizes against a typed
+     * capital figure with no real challenge behind it at all. Risk % still comes from
+     * ladderTierForBalance() — reused, never duplicated — against whichever real
+     * challenge currently has an active ladder (today, that's only Bitfunded Altcoin;
+     * if none do, falls back to the same one-shot manual_risk_pct convention
+     * autoRiskPreview() already established). Margin-in-use and max-drawdown-room are
+     * optional typed inputs here, since there's no linked challenge/trades to derive
+     * them from.
+     */
+    public function customRiskPreview() {
+        $d = jsonInput();
+        $db = getDB();
+
+        $capital = (isset($d['capital']) && $d['capital'] !== '') ? (float)$d['capital'] : null;
+        if ($capital === null || $capital <= 0) jsonError('Capital must be a positive number.');
+
+        $stopPct = (isset($d['stop_pct']) && $d['stop_pct'] !== '') ? (float)$d['stop_pct'] : null;
+        if ($stopPct !== null && $stopPct <= 0) $stopPct = null;
+
+        $leverage = (isset($d['leverage']) && $d['leverage'] !== '') ? (float)$d['leverage'] : null;
+        $entry = (isset($d['entry']) && $d['entry'] !== '') ? (float)$d['entry'] : null;
+        $marginInUse = (isset($d['margin_in_use']) && $d['margin_in_use'] !== '') ? max(0.0, (float)$d['margin_in_use']) : 0.0;
+        $maxDrawdown = (isset($d['max_drawdown']) && $d['max_drawdown'] !== '') ? (float)$d['max_drawdown'] : null;
+
+        $lc = $db->prepare("SELECT DISTINCT rlt.challenge_id FROM risk_ladder_tiers rlt JOIN challenges c ON c.id=rlt.challenge_id WHERE c.user_id=? AND rlt.active=1 ORDER BY rlt.challenge_id ASC");
+        $lc->execute([uid()]);
+        $ladderChallengeIds = $lc->fetchAll(PDO::FETCH_COLUMN);
+
+        $riskPct = null; $riskPctSource = null; $tiers = [];
+        if ($ladderChallengeIds) {
+            $ladderChallengeId = (int)$ladderChallengeIds[0];
+            $riskPct = ladderTierForBalance($db, $ladderChallengeId, $capital);
+            $tiers = ladderTiersForDisplay($db, $ladderChallengeId, $capital);
+            if ($riskPct !== null) $riskPctSource = 'ladder';
+        }
+        if ($riskPct === null) {
+            $manualRiskPct = (isset($d['manual_risk_pct']) && $d['manual_risk_pct'] !== '') ? (float)$d['manual_risk_pct'] : null;
+            if ($manualRiskPct !== null && $manualRiskPct > 0) {
+                $riskPct = $manualRiskPct;
+                $riskPctSource = 'manual';
+            }
+        }
+
+        $riskUsd = $riskPct !== null ? round($capital * $riskPct / 100, 2) : null;
+        $positionUsd = ($riskUsd !== null && $stopPct !== null) ? round($riskUsd / ($stopPct / 100), 2) : null;
+        $marginUsd = ($positionUsd !== null && $leverage) ? round($positionUsd / $leverage, 2) : null;
+        $quantity = ($positionUsd !== null && $entry) ? round($positionUsd / $entry, 6) : null;
+
+        $availableMargin = round($capital - $marginInUse, 2);
+        $marginOk = $marginUsd !== null ? ($marginUsd <= $availableMargin) : null;
+
+        $roomUsd = ($maxDrawdown !== null && $maxDrawdown > 0) ? round($maxDrawdown, 2) : null;
+        $stopsToFail = ($riskUsd !== null && $riskUsd > 0 && $roomUsd !== null) ? round($roomUsd / $riskUsd, 2) : null;
+
+        jsonResponse([
+            'capital' => $capital,
+            'risk_pct' => $riskPct,
+            'risk_pct_source' => $riskPctSource,
+            'ladder_tiers' => $tiers,
+            'stop_pct' => $stopPct,
+            'leverage' => $leverage,
+            'entry' => $entry,
+            'risk_usd' => $riskUsd,
+            'position_usd' => $positionUsd,
+            'margin_usd' => $marginUsd,
+            'quantity' => $quantity,
+            'margin_in_use' => $marginInUse,
+            'available_margin' => $availableMargin,
+            'margin_ok' => $marginOk,
+            'room_usd' => $roomUsd,
+            'stops_to_fail' => $stopsToFail,
+        ]);
+    }
+
+    /**
      * v3.17.0/v3.17.1 — trade-limits config plus live counts (via helpers.php::
      * tradeLimitStatus(), shared with TradeController::saveTrade()'s server-side block),
      * the ladder tiers, and — new in v3.17.1 — margin_in_use/available_margin/
@@ -257,18 +332,7 @@ class CalculatorController {
         // calculator page's Risk Rules panel can render them (replacing the three
         // hardcoded Recovery/Normal/Passing cards, which showed a ladder that didn't
         // match this challenge's real one) instead of a second endpoint just for this.
-        $lt = $db->prepare("SELECT lower_balance, upper_balance, risk_pct FROM risk_ladder_tiers WHERE challenge_id=? AND active=1 ORDER BY lower_balance ASC");
-        $lt->execute([$challengeId]);
-        $tiers = array_map(function ($t) use ($balanceToday) {
-            $lower = (float)$t['lower_balance'];
-            $upper = $t['upper_balance'] !== null ? (float)$t['upper_balance'] : null;
-            return [
-                'lower_balance' => $lower,
-                'upper_balance' => $upper,
-                'risk_pct' => (float)$t['risk_pct'],
-                'is_current' => $balanceToday >= $lower && ($upper === null || $balanceToday < $upper),
-            ];
-        }, $lt->fetchAll());
+        $tiers = ladderTiersForDisplay($db, $challengeId, $balanceToday);
 
         // v3.17.1 — open positions + margin_in_use computed from the same result set:
         // margin_in_use is just planned_margin summed over exactly the rows the

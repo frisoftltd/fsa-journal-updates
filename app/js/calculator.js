@@ -9,10 +9,18 @@
 
 let _calcChallenges = [];
 
+// v3.32.0 — "Custom capital" lives at the bottom of the Challenge dropdown, separated
+// from the real challenges by a disabled divider option. Its own typed capital is
+// remembered across visits via this localStorage key (scoped to this app, never sent to
+// the server/DB).
+const CALC_CUSTOM_VALUE = '__custom__';
+const CALC_CUSTOM_CAPITAL_KEY = 'fc_calc_custom_capital';
+
 async function loadCalculator(){
     _calcChallenges = await api('get_challenges');
     const sel = document.getElementById('calc-challenge');
-    sel.innerHTML = _calcChallenges.map(c => `<option value="${c.id}" ${c.is_active==1?'selected':''}>${c.name}</option>`).join('');
+    sel.innerHTML = _calcChallenges.map(c => `<option value="${c.id}" ${c.is_active==1?'selected':''}>${c.name}</option>`).join('')
+        + `<option disabled>──────────</option><option value="${CALC_CUSTOM_VALUE}">Custom capital</option>`;
 
     const active = _calcChallenges.find(c => c.is_active == 1) || _calcChallenges[0];
     if (active && active.default_leverage !== null && active.default_leverage !== undefined) {
@@ -28,6 +36,22 @@ async function loadCalculator(){
 // challenge's margin requirements has no reason to carry over to a different one).
 function onCalcChallengeChange(){
     const id = document.getElementById('calc-challenge').value;
+    const customCapitalWrap = document.getElementById('calc-custom-capital-wrap');
+    const customExtraWrap = document.getElementById('calc-custom-extra-wrap');
+
+    if (id === CALC_CUSTOM_VALUE) {
+        customCapitalWrap.style.display = 'block';
+        customExtraWrap.style.display = 'grid';
+        const saved = localStorage.getItem(CALC_CUSTOM_CAPITAL_KEY);
+        if (saved) document.getElementById('calc-custom-capital').value = saved;
+        document.getElementById('calc-leverage').value = '';
+        document.getElementById('calc-risk-pct-manual').value = '';
+        scheduleCalcUpdate();
+        return;
+    }
+
+    customCapitalWrap.style.display = 'none';
+    customExtraWrap.style.display = 'none';
     const ch = _calcChallenges.find(c => c.id == id);
     document.getElementById('calc-leverage').value = (ch && ch.default_leverage !== null && ch.default_leverage !== undefined) ? ch.default_leverage : '';
     // v3.27.2 — a manual risk % typed for one challenge's missing ladder has no reason
@@ -99,10 +123,10 @@ function renderCalcStatus(status){
 // v3.17.1 §3 — always rendered, including during a STOP: this is exactly what
 // margin_in_use above sums, so a trader can see WHY available margin is what it is, not
 // just the total. No positions -> a plain "no open positions" line, not an empty card.
-function renderOpenPositions(positions){
+function renderOpenPositions(positions, emptyText){
     const wrap = document.getElementById('calc-open-positions');
     if (!positions || !positions.length) {
-        wrap.innerHTML = '<div style="color:var(--text3);font-size:12px;padding:8px 0">No open positions.</div>';
+        wrap.innerHTML = `<div style="color:var(--text3);font-size:12px;padding:8px 0">${emptyText || 'No open positions.'}</div>`;
         return;
     }
     wrap.innerHTML = `<div style="display:flex;flex-direction:column;gap:6px">` + positions.map(p => {
@@ -156,7 +180,7 @@ function renderCalcOutputs(r){
             <div style="background:var(--bg3);border-radius:8px;padding:12px"><div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Margin</div><div style="font-family:var(--font-head);font-size:20px;color:var(--orange)">${r.margin_usd!=null?'$'+r.margin_usd.toFixed(2):'—'}</div></div>
             ${r.quantity!=null?`<div style="background:var(--bg3);border-radius:8px;padding:12px"><div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Quantity</div><div style="font-family:var(--font-head);font-size:20px;color:var(--blue2)">${r.quantity}</div></div>`:''}
             <div style="background:var(--bg3);border-radius:8px;padding:12px"><div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Available Margin</div><div style="font-family:var(--font-head);font-size:20px">$${r.available_margin.toFixed(2)}</div></div>
-            <div style="background:var(--bg3);border-radius:8px;padding:12px"><div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Room to Fail</div><div style="font-family:var(--font-head);font-size:20px">$${r.room_usd.toFixed(2)}</div></div>
+            <div style="background:var(--bg3);border-radius:8px;padding:12px"><div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Room to Fail</div><div style="font-family:var(--font-head);font-size:20px">${r.room_usd!=null?'$'+r.room_usd.toFixed(2):'—'}</div></div>
             <div style="background:var(--bg3);border-radius:8px;padding:12px"><div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Stops to Fail</div><div style="font-family:var(--font-head);font-size:20px;color:var(--purple)">${r.stops_to_fail!=null?r.stops_to_fail:'—'}</div></div>
         </div>
         ${r.margin_usd!=null?`<button class="btn btn-success" style="width:100%;margin-top:14px" onclick="useCalcMarginInTradeForm(${r.margin_usd})">Use in Trade Form →</button>`:''}
@@ -174,9 +198,86 @@ function useCalcMarginInTradeForm(marginUsd){
     openTradeModal();
 }
 
+// v3.32.0 — Custom capital has no challenge/trades/trade-limits behind it at all, so the
+// header strip and open-positions panel (both always-visible pieces per v3.17.1 §3) show
+// placeholders instead of stale numbers from whatever challenge was selected before.
+function renderCalcCustomPlaceholders(){
+    document.getElementById('cs-trades-day').textContent = 'Today —';
+    document.getElementById('cs-trades-day').style.cssText = '';
+    document.getElementById('cs-trades-week').textContent = 'Week —';
+    document.getElementById('cs-trades-week').style.cssText = '';
+    document.getElementById('cs-losses-day').textContent = 'Losses today —';
+    document.getElementById('cs-losses-day').style.cssText = '';
+    document.getElementById('cs-daily-pnl').textContent = 'Daily P&L —';
+    document.getElementById('cs-daily-pnl').style.cssText = '';
+    document.getElementById('calc-status-stop').style.display = 'none';
+    document.getElementById('calc-status-normal').style.display = 'flex';
+    renderOpenPositions([], 'No open positions — Custom capital has no linked challenge.');
+}
+
+// v3.32.0 — custom_risk_preview handles both the always-visible status figures (balance/
+// risk %/margin-in-use/available-margin/ladder tiers, computed even with no stop % typed
+// yet) and the stop%-dependent sizing outputs, in one call — there's no separate
+// get_risk_status equivalent for a capital with no real challenge_id behind it.
+async function runCustomCalcUpdate(){
+    renderCalcCustomPlaceholders();
+
+    const capitalInput = document.getElementById('calc-custom-capital');
+    const capitalRaw = capitalInput.value;
+    const capital = parseFloat(capitalRaw);
+    const valid = capitalRaw !== '' && !isNaN(capital) && capital > 0;
+    document.getElementById('calc-custom-capital-hint').style.display = valid ? 'none' : 'block';
+
+    if (!valid) {
+        document.getElementById('calc-balance-display').textContent = '—';
+        document.getElementById('calc-balance-day-start-display').textContent = 'Start of day (tier basis): —';
+        document.getElementById('calc-margin-in-use-display').textContent = '—';
+        document.getElementById('calc-available-margin-display').textContent = '—';
+        document.getElementById('calc-risk-pct-display').textContent = '—';
+        document.getElementById('calc-risk-pct-display').style.display = 'block';
+        document.getElementById('calc-risk-pct-manual-wrap').style.display = 'none';
+        renderLadderTiers([]);
+        renderCalcOutputs(null);
+        return;
+    }
+
+    localStorage.setItem(CALC_CUSTOM_CAPITAL_KEY, capitalRaw);
+
+    const payload = {
+        capital: capitalRaw,
+        margin_in_use: document.getElementById('calc-custom-margin-in-use').value,
+        max_drawdown: document.getElementById('calc-custom-max-drawdown').value,
+        stop_pct: document.getElementById('calc-stop-pct').value,
+        leverage: document.getElementById('calc-leverage').value,
+        entry: document.getElementById('calc-entry').value,
+        manual_risk_pct: document.getElementById('calc-risk-pct-manual').value,
+    };
+    const r = await api('custom_risk_preview', 'POST', payload);
+    if (!r || r.error) { renderCalcOutputs(null); return; }
+
+    document.getElementById('calc-balance-display').textContent = '$' + capital.toFixed(2);
+    document.getElementById('calc-balance-day-start-display').textContent = 'Start of day (tier basis): $' + capital.toFixed(2);
+    document.getElementById('calc-margin-in-use-display').textContent = '$' + r.margin_in_use.toFixed(2);
+    document.getElementById('calc-available-margin-display').textContent = '$' + r.available_margin.toFixed(2);
+
+    const noLadder = !r.ladder_tiers || !r.ladder_tiers.length;
+    const currentTier = (r.ladder_tiers || []).find(t => t.is_current);
+    document.getElementById('calc-risk-pct-label').textContent = noLadder ? 'Risk %' : 'Risk % (ladder, auto)';
+    document.getElementById('calc-risk-pct-display').style.display = noLadder ? 'none' : 'block';
+    document.getElementById('calc-risk-pct-manual-wrap').style.display = noLadder ? 'block' : 'none';
+    document.getElementById('calc-risk-pct-display').textContent = currentTier ? currentTier.risk_pct + '%' : '—';
+    renderLadderTiers(r.ladder_tiers);
+
+    const stopPct = document.getElementById('calc-stop-pct').value;
+    if (!stopPct || parseFloat(stopPct) <= 0) { renderCalcOutputs(null); return; }
+
+    renderCalcOutputs(r);
+}
+
 async function runCalcUpdate(){
     const challengeId = document.getElementById('calc-challenge').value;
     if (!challengeId) return;
+    if (challengeId === CALC_CUSTOM_VALUE) { await runCustomCalcUpdate(); return; }
 
     const status = await api('get_risk_status&challenge_id=' + challengeId);
     if (!status || status.error) return;

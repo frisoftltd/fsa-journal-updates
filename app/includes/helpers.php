@@ -393,6 +393,26 @@ function ladderTierForBalance(PDO $db, int $challengeId, float $balance): ?float
 }
 
 /**
+ * v3.32.0 — the same active-tier rows + is_current flagging CalculatorController's
+ * getRiskStatus() renders, extracted so customRiskPreview() (no real challenge to key
+ * off) can reuse it against whichever challenge's ladder it's borrowing, one implementation.
+ */
+function ladderTiersForDisplay(PDO $db, int $challengeId, float $balance): array {
+    $lt = $db->prepare("SELECT lower_balance, upper_balance, risk_pct FROM risk_ladder_tiers WHERE challenge_id=? AND active=1 ORDER BY lower_balance ASC");
+    $lt->execute([$challengeId]);
+    return array_map(function ($t) use ($balance) {
+        $lower = (float)$t['lower_balance'];
+        $upper = $t['upper_balance'] !== null ? (float)$t['upper_balance'] : null;
+        return [
+            'lower_balance' => $lower,
+            'upper_balance' => $upper,
+            'risk_pct' => (float)$t['risk_pct'],
+            'is_current' => $balance >= $lower && ($upper === null || $balance < $upper),
+        ];
+    }, $lt->fetchAll());
+}
+
+/**
  * v3.16.1 (Phase 1b, B1/B2) — computes the seven Size-Integrity / Exit-Quality columns
  * for one trade, reading whatever is CURRENTLY on the row (and in trade_journal) rather
  * than taking values as arguments. This is what makes it safe to call from both

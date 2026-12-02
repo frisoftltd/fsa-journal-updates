@@ -1,13 +1,19 @@
 {
-    "current_version": "3.31.1",
-    "release_date": "2026-11-01",
+    "current_version": "3.32.0",
+    "release_date": "2026-12-02",
     "changelog": [
-        "Bitfunded import: the v3.31.0 sign-consistency guard no longer flags a Win (or a positive R) that fees alone turned into a net loss -- that's normal, not a bug. It still always flags a Loss or negative R landing net-positive, which fees can never cause."
+        "Risk Calculator: new 'Custom capital' option at the bottom of the Challenge dropdown -- type any account capital directly, with no challenge selected, and every output (Risk, Position, Margin, Available Margin, Room to Fail, Stops to Fail) recalculates live from it.",
+        "Custom capital's Risk % still comes from whichever real challenge has an active risk ladder (reuses ladderTierForBalance(), never duplicated), falling back to the same manual Risk % entry already used when a challenge has no ladder.",
+        "Custom capital mode adds two optional inputs (Margin already in use $, Max Drawdown $) since there's no linked challenge/trades to derive those from, and shows placeholders instead of stale numbers in the header strip and Open Positions panel.",
+        "The last typed custom capital is remembered in localStorage (calculator-only, never written to the database) and restored next time Custom capital is selected."
     ],
-    "release_notes": "includes/controllers/BitfundedImportController.php::signMismatchReason() narrowed after a real false-positive was found during a live ledger reconciliation: BTCUSDT row 122 (2026-06-21), Win, fees 19.9488, net -9.18 -- gross pnl was 10.7688, entirely explained by fees. Fees only ever subtract, so a Win (or positive R) landing net-negative is never flagged now; a Loss (or negative R) landing net-positive still always is, since fees can't add money. The funding-gap guard (unchanged) remains the real backstop for the actual failure mode (a large gap between the ledger-reconstructed PnL and the card's own PnL). New standalone self-test, app/tests/bitfunded_import_sign_guard.php (php app/tests/bitfunded_import_sign_guard.php) -- instantiates the controller via ReflectionClass::newInstanceWithoutConstructor() to call the private, DB-free signMismatchReason() directly, same no-DB-no-network convention as includes/backtest_engine.php and tests/gate1_parity.js. 9/9 assertions passing, including the exact row-122 shape. Code-only patch -- no data touched, no migration.",
+    "release_notes": "New CalculatorController::customRiskPreview() (custom_risk_preview action) powers the new mode -- no challenge_id at all, so margin-in-use/max-drawdown are optional typed inputs instead of derived from trades/challenge rows. Extracted the tier-rendering block CalculatorController::getRiskStatus() already had into helpers.php::ladderTiersForDisplay() so the new method reuses it instead of a second copy. js/calculator.js's renderOpenPositions() gained an optional custom empty-message param (used by the new Custom-mode placeholder renderer), and renderCalcOutputs()'s Room to Fail cell now guards a null room_usd (always non-null for a real challenge, null in Custom mode with no Max Drawdown typed) instead of assuming one. 'Use in Trade Form ->' needed no changes -- it already only ever took a margin_usd figure, never a challenge_id. No schema change, no migration -- calculator-only, nothing persisted server-side.",
     "files": [
-        {"path": "includes/controllers/BitfundedImportController.php", "critical": false},
-        {"path": "tests/bitfunded_import_sign_guard.php", "critical": false}
+        {"path": "includes/controllers/CalculatorController.php", "critical": false},
+        {"path": "includes/helpers.php", "critical": false},
+        {"path": "includes/router.php", "critical": false},
+        {"path": "pages/calculator.php", "critical": false},
+        {"path": "js/calculator.js", "critical": false}
     ],
     "db_migrations": []
 }

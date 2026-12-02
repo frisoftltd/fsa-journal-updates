@@ -34,6 +34,24 @@
           <label>Challenge</label>
           <select id="calc-challenge" onchange="onCalcChallengeChange()" style="width:100%"></select>
         </div>
+        <!-- v3.32.0 — Custom capital mode: sizes against a typed capital figure with no
+             challenge behind it at all. Hidden unless "Custom capital" is the selected
+             option (appended after the real challenges in js/calculator.js). -->
+        <div class="form-group" id="calc-custom-capital-wrap" style="display:none;margin-bottom:14px">
+          <label>Capital ($) <span style="color:var(--red)">*</span></label>
+          <input type="number" id="calc-custom-capital" step="0.01" placeholder="e.g. 10000" oninput="scheduleCalcUpdate()">
+          <div id="calc-custom-capital-hint" style="font-size:10px;color:var(--text3);margin-top:4px;display:none">Enter a positive capital amount to see outputs.</div>
+        </div>
+        <div id="calc-custom-extra-wrap" style="display:none;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px">
+          <div class="form-group" style="margin-bottom:0">
+            <label>Margin already in use ($) <span style="font-weight:400;color:var(--text3)">— optional</span></label>
+            <input type="number" id="calc-custom-margin-in-use" step="0.01" placeholder="0" oninput="scheduleCalcUpdate()">
+          </div>
+          <div class="form-group" style="margin-bottom:0">
+            <label>Max Drawdown ($) <span style="font-weight:400;color:var(--text3)">— optional, for Room to Fail</span></label>
+            <input type="number" id="calc-custom-max-drawdown" step="0.01" placeholder="optional" oninput="scheduleCalcUpdate()">
+          </div>
+        </div>
         <!-- Balance/Margin in Use/Available Margin — always visible, even during a
              trade-limits STOP (v3.17.1 §3). Risk % is stop%-independent too (ladder tier
              only needs balance), so it stays here rather than inside the STOP-hidden

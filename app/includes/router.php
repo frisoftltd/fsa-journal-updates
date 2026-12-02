@@ -36,6 +36,7 @@ $routes = [
     'size_preview'          => ['CalculatorController', 'sizePreview'],
     'auto_risk_preview'     => ['CalculatorController', 'autoRiskPreview'],
     'get_risk_status'       => ['CalculatorController', 'getRiskStatus'],
+    'custom_risk_preview'   => ['CalculatorController', 'customRiskPreview'],
     // Pairs
     'get_pairs'             => ['PairController', 'getAll'],
     'add_pair'              => ['PairController', 'add'],

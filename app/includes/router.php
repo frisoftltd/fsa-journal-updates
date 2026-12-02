@@ -122,6 +122,13 @@ $routes = [
     // Per-user FSA Gate 1 indicator settings (v3.25.0) — Inputs/Style/Visibility dialog
     'get_gate1_settings'      => ['Gate1SettingsController', 'get'],
     'save_gate1_settings'     => ['Gate1SettingsController', 'save'],
+    // Super admin dashboard (v3.36.0) — every action gated by requireAdmin() in
+    // AdminController's own constructor, not repeated per route line here.
+    'get_admin_users'        => ['AdminController', 'getUsers'],
+    'admin_approve_user'     => ['AdminController', 'approve'],
+    'admin_reject_user'      => ['AdminController', 'reject'],
+    'admin_suspend_user'     => ['AdminController', 'suspend'],
+    'admin_reactivate_user'  => ['AdminController', 'reactivate'],
 ];
 
 if (!isset($routes[$action])) {

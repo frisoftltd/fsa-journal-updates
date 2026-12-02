@@ -25,6 +25,86 @@ function csrfCheck() {
 }
 
 /**
+ * v3.36.0 — the one shared gate for every admin action. Called from AdminController's
+ * own constructor (router.php always runs `new $controllerName()` before the routed
+ * method), so every current and future admin action is covered automatically — there is
+ * nowhere in that controller a non-admin request can reach without passing through here
+ * first, not something each method has to remember to call itself. Plain 403, not a
+ * redirect, in both contexts (api.php's JSON responses vs. admin.php's own page load) —
+ * IS_API (defined only by api.php) is what tells the two apart.
+ */
+function requireAdmin(): void {
+    $db = getDB();
+    $s = $db->prepare("SELECT is_admin FROM users WHERE id=?");
+    $s->execute([uid()]);
+    if ((int) ($s->fetchColumn() ?: 0) === 1) return;
+
+    http_response_code(403);
+    if (defined('IS_API')) {
+        header('Content-Type: application/json');
+        echo json_encode(['error' => 'Admin access required']);
+    } else {
+        echo '403 Forbidden';
+    }
+    exit;
+}
+
+/**
+ * v3.36.0 — makes a suspension (or a rejection/demotion, though only suspend currently
+ * reaches an already-logged-in session) take effect immediately rather than waiting for
+ * the session to expire on its own. Every authenticated JSON action (api.php) and the
+ * main app shell's own page load (index.php) call this right after requireLogin() —
+ * between them, that's everywhere a logged-in user can do anything in this app, since
+ * index.php is a shell that does nothing but issue further API calls. Destroys the
+ * session as part of the check, not just reports false, so the very next request (even
+ * to a page that forgot to check the return value) is simply logged out.
+ */
+function enforceActiveSession(): bool {
+    if (!isset($_SESSION['user_id'])) return false;
+    $db = getDB();
+    $s = $db->prepare("SELECT status FROM users WHERE id=?");
+    $s->execute([$_SESSION['user_id']]);
+    $status = $s->fetchColumn();
+    if ($status === 'approved') return true;
+    session_destroy();
+    return false;
+}
+
+/**
+ * v3.36.0 — the self-protection rule ("the admin cannot suspend, reject, or demote
+ * themselves"), extracted as pure logic so it's directly testable without a database —
+ * AdminController::suspend()/reject() both call this instead of each inlining their own
+ * copy of "is the target me." Only suspend/reject are blocked — reactivate and approve
+ * have no self-harm or privilege-escalation concern (an admin is approved by
+ * construction already), so they're deliberately not in this list.
+ */
+function adminSelfActionBlocked(int $actingUserId, int $targetUserId, string $action): bool {
+    return $actingUserId === $targetUserId && in_array($action, ['suspend', 'reject'], true);
+}
+
+/**
+ * v3.36.0 — the login-time status/verification decision (login.php), extracted so the
+ * exact wording-per-status rule is testable without running the page itself. Returns
+ * null when sign-in should proceed, or ['message' => ..., 'resend' => bool] when it
+ * should be blocked — 'resend' is whether to surface the "Resend verification email"
+ * form (only ever true for the approved-but-not-yet-verified case). Rejected and
+ * suspended deliberately share one identical message — neither reveals which one it is,
+ * or anything beyond "you can't sign in right now."
+ */
+function loginBlockReason(string $status, bool $hasEmail, bool $emailVerified): ?array {
+    if ($status === 'pending') {
+        return ['message' => 'Your account is awaiting approval.', 'resend' => false];
+    }
+    if ($status === 'rejected' || $status === 'suspended') {
+        return ['message' => 'Please contact support.', 'resend' => false];
+    }
+    if ($hasEmail && !$emailVerified) {
+        return ['message' => 'Please verify your email before signing in. Check your inbox.', 'resend' => true];
+    }
+    return null;
+}
+
+/**
  * Sanitize numeric input — always returns float
  */
 function num($val, $default = 0) {

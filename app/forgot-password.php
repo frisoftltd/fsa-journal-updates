@@ -17,12 +17,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $lastInput = trim($_POST['username'] ?? '');
     if ($lastInput !== '') {
         $db = getDB();
-        $s = $db->prepare("SELECT id, username, email, email_verified FROM users WHERE username = ? OR email = ?");
+        $s = $db->prepare("SELECT id, username, email, status, email_verified FROM users WHERE username = ? OR email = ?");
         $s->execute([$lastInput, $lastInput]);
         $u = $s->fetch();
-        // Unverified accounts get no reset email (per the brief) — this branch is
-        // indistinguishable from "no such account" in what's shown below, on purpose.
-        if ($u && $u['email'] && (int) ($u['email_verified'] ?? 0) === 1) {
+        // Unverified accounts get no reset email (per the brief), and as of v3.36.0
+        // neither does a pending/rejected/suspended one — only 'approved' and verified
+        // can reset a password. Every one of those branches is indistinguishable from
+        // "no such account" in what's shown below, on purpose.
+        if ($u && $u['email'] && ($u['status'] ?? 'approved') === 'approved' && (int) ($u['email_verified'] ?? 0) === 1) {
             $token = createPasswordResetToken($db, (int) $u['id']);
             sendPasswordResetEmail($u['email'], $u['username'], $token);
         }

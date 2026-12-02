@@ -16,12 +16,21 @@ class ProfileController {
     public function getUser() {
         $u = currentUser();
         $ch = getActiveChallenge();
-        jsonResponse([
+        $isAdmin = (int) ($u['is_admin'] ?? 0) === 1;
+
+        $response = [
             'id'                  => $u['id'],
             'username'            => $u['username'],
             'display_name'        => $u['display_name'],
             'avatar_color'        => $u['avatar_color'],
             'bio'                 => $u['bio'] ?? '',
+            // v3.36.0 — the sidebar's own "Admin" link + pending-count badge read these
+            // two; nothing else in the app does, so they're cheap to add here (loaded on
+            // every page already, per the dd_pct comment just below) rather than a
+            // separate round trip. pending_user_count is a real extra query, but only
+            // ever run for an admin — a non-admin's get_user stays exactly as cheap as
+            // before.
+            'is_admin'            => $isAdmin ? 1 : 0,
             'account_balance'     => $ch['current_balance'] ?? $u['account_balance'] ?? 10000,
             'starting_balance'    => $ch['starting_balance'] ?? $u['starting_balance'] ?? 10000,
             'max_drawdown_pct'    => $ch['max_drawdown_pct'] ?? $u['max_drawdown_pct'] ?? 10,
@@ -39,7 +48,14 @@ class ProfileController {
             'profit_target_pct'   => $ch['profit_target_pct'] ?? 8,
             'active_challenge_id' => $ch['id'] ?? null,
             'active_challenge_name' => $ch['name'] ?? 'Default',
-        ]);
+        ];
+
+        if ($isAdmin) {
+            $p = $this->db->query("SELECT COUNT(*) FROM users WHERE status = 'pending'");
+            $response['pending_user_count'] = (int) $p->fetchColumn();
+        }
+
+        jsonResponse($response);
     }
 
     public function updateProfile() {

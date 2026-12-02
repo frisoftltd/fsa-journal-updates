@@ -24,6 +24,15 @@ if (!$tokenDead && $_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         $db = getDB();
         $userId = consumePasswordResetToken($db, $token);
+        // v3.36.0 — re-checked here, not just at forgot-password.php's own request time:
+        // the account could have been suspended in the window between requesting the
+        // reset and clicking the link. The token is still consumed either way (single-use
+        // holds regardless) — this only decides whether the password actually changes.
+        if ($userId !== null) {
+            $st = $db->prepare("SELECT status FROM users WHERE id = ?");
+            $st->execute([$userId]);
+            if (($st->fetchColumn() ?: 'approved') !== 'approved') $userId = null;
+        }
         if ($userId === null) {
             $tokenDead = true;
         } else {

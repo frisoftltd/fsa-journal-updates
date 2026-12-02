@@ -260,6 +260,17 @@ function updateSidebarFromUser(){
     if(ddLabel) ddLabel.textContent = `DD: ${ddPct.toFixed(1)}%`;
     const ddMax = document.getElementById('dd-max-label');
     if(ddMax) ddMax.textContent = `${u.max_drawdown_pct||10}% max`;
+
+    // v3.36.0 — hiding this link is convenience only; admin.php and every one of its own
+    // API actions independently re-check is_admin server-side regardless of this.
+    const adminLink = document.getElementById('admin-nav-link');
+    if(adminLink) adminLink.style.display = (parseInt(u.is_admin||0,10)===1) ? '' : 'none';
+    const adminBadge = document.getElementById('admin-pending-badge');
+    if(adminBadge){
+        const pending = parseInt(u.pending_user_count||0,10);
+        adminBadge.style.display = pending>0 ? '' : 'none';
+        adminBadge.textContent = pending;
+    }
 }
 
 async function refreshSidebarChallenges(){

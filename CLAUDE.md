@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-02 (v3.35.0 — email works end to end: Gmail SMTP, password reset, resend-verification throttle, registration gate defaulting closed, AI review cost cap)
+**Last Updated:** 2026-12-02 (v3.36.0 — super admin dashboard + approval-based registration: every new signup needs admin approval before it can log in)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.35.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.36.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -1078,6 +1078,117 @@ boundaries. **Could not test the real SMTP send or anything against a real MySQL
 live check (a reset email to a real inbox, then the full flow) is the real verification this
 needs. `php -l` clean on every changed/new file.
 
+### Super admin dashboard, approval-based registration (v3.36.0)
+
+Supersedes v3.35.0's `REGISTRATION_MODE` closed/invite gate outright — that code was
+removed from `register.php`, not left dormant alongside the new mechanism, since leaving
+two overlapping signup gates would have been confusing with no benefit. Registration is
+open to anyone again; the real control is now **approval**: every new signup lands as
+`status='pending'` and cannot sign in (or request a password reset) until a super admin
+approves it in `admin.php`. This was the direct reason — a bot-style random-username
+signup in the `users` table — `REGISTRATION_MODE` existed for in the first place; approval
+solves the same problem without having to keep registration closed to real traders too.
+
+**Schema** (migration `2026_12_02_0003`): `users.status` (`pending`/`approved`/`rejected`/
+`suspended`, defaults `'pending'`), `users.is_admin`, `users.last_login_at` (not tracked at
+all before this — a real admin dashboard column needed it to exist, so `login.php` now
+sets it on every successful sign-in), and a new `admin_audit_log` table (`admin_user_id`,
+`target_user_id`, `action`, `detail`, `created_at`). **Grandfathering**: every existing
+user with `email_verified=1` or no email at all becomes `approved`; everyone else (an
+existing, never-verified account — the bot signups included) is left at the `'pending'`
+column default — there's deliberately no second `UPDATE` for that half, it falls out of
+the `DEFAULT` by construction.
+
+**The two shared gates** (`helpers.php`):
+- `requireAdmin()` — called from `AdminController`'s own constructor, so every current
+  and future admin action is gated automatically (`router.php` always does
+  `new $controllerName()` before the routed method runs) — never a per-method check to
+  remember. Plain 403 in both contexts: JSON when `IS_API` is defined (api.php), plain
+  text otherwise (`admin.php`'s own page load).
+- `enforceActiveSession()` — called from `api.php` and `index.php` right after
+  `requireLogin()`, so a suspension (or rejection) takes effect on the very next request
+  rather than waiting for the session to expire — destroys the session itself the moment
+  `status` isn't `'approved'`, not just reports it, so even a caller that forgot to check
+  the return value ends up logged out regardless.
+
+**Extracted as pure, directly-testable logic** rather than inlined in the pages that use
+them — both are plain functions taking plain values, no DB:
+- `loginBlockReason($status, $hasEmail, $emailVerified)` (`login.php`'s own decision) —
+  `pending` → "awaiting approval"; `rejected`/`suspended` → the exact same "contact
+  support" wording for both (neither ever reveals which one it is); approved-but-
+  unverified → the existing verify-email message plus the resend option; otherwise `null`
+  (proceed). A wrong password is still checked first, unconditionally — this function
+  only ever runs once the password is already confirmed correct, so a login attempt never
+  reveals an account's status to someone who doesn't actually have the password.
+- `adminSelfActionBlocked($actingUserId, $targetUserId, $action)` — true only for
+  `suspend`/`reject` against yourself. `reactivate`/`approve` on your own account are
+  deliberately not blocked — neither is a self-harm or privilege-escalation concern, and
+  an admin is approved by construction anyway.
+
+**Approve** (`AdminController::approve()`) mints a fresh `verification_token` (the
+signup-time token, if the account ever had one, is irrelevant) and sends
+`sendApprovalEmail()` — a new `auth.php` function with its own "you're approved, click to
+activate" wording, but calling the exact same `smtpSend()` as every other email in this
+app. No second mail path, just a second template. `register.php`'s new
+`sendAdminSignupNotification()` (to `ADMIN_NOTIFY_EMAIL`, config.php) works the same way;
+a failed send is only ever logged, never blocks or rolls back the account creation that
+already happened. `sendRejectionEmail()` exists but is only sent when config.php
+explicitly sets `SEND_REJECTION_EMAIL` truthy — off by default per the brief.
+
+**`admin.php`** is a standalone page (same pattern as `login.php`/`register.php`, not part
+of the `index.php` SPA) — its own tiny `fetch()`-based JS, no dependency on `js/app.js`.
+Tabs/counts for Pending/Approved/Rejected/Suspended/All; columns id/username/email/status/
+verified/created/last-login/trade-count/challenge-count (the latter two are one extra
+query per row — N+1, accepted at this app's actual scale, not worth a JOIN's complexity).
+CSRF: every mutating action here is a JSON POST through the exact same `includes/api.php`
+→ `csrfCheck()` path as every other form in this app — confirmed, not assumed; nothing
+admin-specific was added or needed. The sidebar's own "Admin" link + pending-count badge
+(`index.php`/`js/challenges.js::updateSidebarFromUser()`, fed by `ProfileController::
+getUser()`'s new `is_admin`/`pending_user_count` fields) are convenience-only — hiding the
+link is not the real gate, `requireAdmin()` is, and stays enforced regardless.
+
+**The one super admin account**: `app/cli/create_super_admin.php`, CLI-only
+(`PHP_SAPI !== 'cli'` guard, matching `bybit_client.php::backtestRequireCli()`'s own
+convention), deployed under `app/cli/` specifically so the nginx-level `deny` already
+protecting that path covers this script too — a script that can create/reset the one
+admin account being reachable over HTTP would be a serious hole, and this way it isn't
+without Acrob having to add a new server rule by hand. Generates a 32-hex-character
+random password at runtime (never hardcoded in the script itself), stores only its bcrypt
+hash, prints the plaintext to the terminal exactly once, never to a file or a log. Refuses
+to run against an email that's already an admin unless `--reset` is passed; upgrades a
+same-email non-admin row in place rather than erroring, since no legitimate case needed
+that to fail. Username `superadmin`, email `fundedcontroll@gmail.com` (both fixed in the
+script, per the brief — not CLI flags).
+
+**Delete user — deliberately not built this pass**, per the brief's own "I'll decide."
+Investigated, not guessed: most of `trades`/`challenges`/`strategies`/`backtest_sessions`/
+etc. reference `user_id` as a plain column with no FK back to `users` at all (confirmed by
+reading the schema, not assumed) — a hard `DELETE FROM users` would either silently orphan
+rows across a dozen tables (the common case) or fail unpredictably depending on which of
+the few real FKs *do* exist (`password_reset_tokens`, `admin_audit_log`,
+`user_indicator_settings`, all `ON DELETE CASCADE` — which would also silently wipe the
+very audit trail of what was done to that user, the opposite of what an audit log is for).
+Uploaded media (`media/uploads/{user_id}/`) would become permanently unreferenced disk
+usage either way, since nothing currently unlinks it on a user-level delete. Proposed
+alternative: `status='suspended'`/`'rejected'` already fully blocks login and is instant
+and reversible; if real data erasure is ever genuinely needed (e.g. a GDPR-style request),
+that should be a one-off, backed-up-first script against one specific user id, not a
+dashboard button that invites being clicked without that care.
+
+**Tested**: `app/tests/admin_approval_guard.php` (16/16,
+`php app/tests/admin_approval_guard.php`) — `loginBlockReason()`/`adminSelfActionBlocked()`
+tested directly as pure functions, no DB; `requireAdmin()` tested in its own PHP CLI
+subprocess (same reasoning as `trade_ownership_guard.php`, v3.34.0) so its real `exit()`
+actually runs rather than being approximated by an in-process exception. Reran both prior
+releases' own self-tests to check for regressions from this session's edits to
+`helpers.php`/`login.php`/`auth.php` — `trade_ownership_guard.php` 16/16,
+`password_reset_token_lifecycle.php` 14/14 — **46/46 across all three suites**. **Could not
+test the real SMTP send, the real `admin.php` page in a browser, or anything against a
+real MySQL database** — none of those are reachable from this environment, stated plainly;
+Acrob's own live check is the real verification this needs. `php -l` clean on every
+changed/new file; the duplicate-top-level-name scan is clean after the one JS file touched
+(`js/challenges.js`).
+
 ## 2. ARCHITECTURE — MODULAR BACKEND
 
 ### The Core Principle
@@ -1143,7 +1254,7 @@ Current controllers include `ProfileController`, `ChallengeController`,
 `ReviewController`, `ReviewEngineController`, `BitfundedImportController`,
 `ReportCardController`, `ReportCardAiController`, `BacktestController`,
 `BacktestDrawingController`, `Gate1SettingsController`, `ChartController`,
-`OnboardingController`.
+`OnboardingController`, `AdminController`.
 
 ## 3. DATABASE SCHEMA (current)
 
@@ -1156,13 +1267,30 @@ several incidents.
 
 ```sql
 users: id, username, password, display_name, avatar_color, bio, email, email_verified,
-  verification_token, verification_sent_at, created_at, onboarding_completed
+  status, is_admin, last_login_at, verification_token, verification_sent_at, created_at,
+  onboarding_completed
   -- account_balance/starting_balance/max_drawdown_pct/daily_loss_limit/risk_per_trade_pct/
   -- prop_firm/challenge_phase are legacy; new data uses `challenges`.
   -- verification_sent_at (v3.35.0) — last time a verification email was attempted for
   -- this account (register.php's own initial send counts), regardless of whether it
   -- succeeded — the one thing login.php's "Resend verification email" throttles against
   -- (includes/auth.php::shouldThrottleResend(), 5-minute window). NULL = never attempted.
+  -- status (v3.36.0) — 'pending'/'approved'/'rejected'/'suspended', defaults 'pending'.
+  -- The real signup gate as of this release (register.php is open to anyone; a pending
+  -- account just can't log in yet) and what enforceActiveSession() (helpers.php) checks
+  -- on every single authenticated request to make a suspension take effect immediately.
+  -- is_admin (v3.36.0) — gates admin.php and every AdminController action via
+  -- requireAdmin() (helpers.php). last_login_at (v3.36.0) — set by login.php on every
+  -- successful sign-in; not tracked at all before this release.
+
+admin_audit_log: id, admin_user_id, target_user_id, action, detail, created_at (v3.36.0)
+  -- Who did what (approve/reject/suspend/reactivate) to whom and when — AdminController's
+  -- own logAudit(), called from every one of its mutating actions. `detail` carries an
+  -- optional rejection reason; nothing else in the app reads it back, it's audit-trail
+  -- only. FK CASCADE on both admin_user_id and target_user_id — deliberately not
+  -- something a hard user-delete should ever be allowed to wipe, see the "Delete user"
+  -- section above for why that's an argument against building hard delete at all, not a
+  -- reason to drop this CASCADE.
 
 password_reset_tokens: id, user_id, token_hash, created_at, expires_at, used_at (v3.35.0)
   -- Only the SHA-256 hash of a reset token is ever stored. "Newest token only" is
@@ -1387,6 +1515,7 @@ File uploads go through `fetch()` directly with `FormData`.
 | Reviews | `get_reviews`, `save_review` (legacy); `ReviewEngineController` for the generated insights feed |
 | Report Card | `get_report_card`, `save_report_card`, `get_report_card_history`, block/template/mantra/ticker CRUD, `run_ai_review`, `run_weekly_ai_review`, `get_ai_reviews`, `acknowledge_ai_finding` |
 | Backtesting | `get_backtest_session`, `get_backtest_results` (metrics/trade-list for the Results page), `get_backtest_candles`, `backtest_advance`, `backtest_rewind`, `backtest_place_order`, `backtest_cancel_order`, `backtest_close_position`, drawing CRUD via `BacktestDrawingController`, `get_gate1_settings`/`save_gate1_settings` via `Gate1SettingsController` |
+| Admin (v3.36.0) | `get_admin_users`, `admin_approve_user`, `admin_reject_user`, `admin_suspend_user`, `admin_reactivate_user` — all via `AdminController`, gated by `requireAdmin()` in its constructor |
 
 Full per-action method/controller/description table is in the archive if you need it —
 this condensed version is enough to know which controller owns a given feature.
@@ -1613,7 +1742,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.35.0
+Current Version: v3.36.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

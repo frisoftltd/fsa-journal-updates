@@ -183,6 +183,116 @@ function sendVerificationEmail($toEmail, $username, $token) {
 }
 
 /**
+ * v3.36.0 — sent once a super admin approves a pending account (AdminController::
+ * approve(), admin.php). Deliberately a sibling of sendVerificationEmail() above, not a
+ * parameter on it — the wording has to differ ("your account was approved" vs. "thank
+ * you for signing up"), but both call the exact same smtpSend() underneath, so there is
+ * still only one real mail-sending code path, just two message templates.
+ */
+function sendApprovalEmail($toEmail, $username, $token) {
+    $verifyUrl = SITE_URL . '/verify.php?token=' . $token;
+
+    $subject = 'Your FundedControl account was approved';
+
+    $htmlBody = '<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:0;background:#FAFBFC;font-family:Arial,sans-serif">
+    <div style="max-width:500px;margin:40px auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden">
+        <div style="background:#0B1D3A;padding:30px;text-align:center">
+            <h1 style="color:#FFFFFF;font-size:22px;margin:0;letter-spacing:1px">FundedControl</h1>
+            <p style="color:#7A8FA5;font-size:13px;margin:6px 0 0">Control Your Trading. Get Funded. Stay Funded.</p>
+        </div>
+        <div style="padding:30px">
+            <h2 style="color:#0B1D3A;font-size:18px;margin:0 0 16px">You\'re approved, ' . htmlspecialchars($username) . '!</h2>
+            <p style="color:#475569;font-size:14px;line-height:1.6;margin:0 0 24px">
+                Your FundedControl account has been reviewed and approved. Click the button below to activate it and sign in.
+            </p>
+            <div style="text-align:center;margin:24px 0">
+                <a href="' . $verifyUrl . '" style="display:inline-block;background:#1A56DB;color:#FFFFFF;padding:14px 32px;border-radius:8px;font-size:14px;font-weight:600;text-decoration:none;letter-spacing:0.5px">
+                    Activate My Account
+                </a>
+            </div>
+            <p style="color:#6C7A8D;font-size:12px;line-height:1.6;margin:24px 0 0">
+                If the button does not work, copy and paste this link:<br>
+                <a href="' . $verifyUrl . '" style="color:#1A56DB;word-break:break-all">' . $verifyUrl . '</a>
+            </p>
+            <p style="color:#6C7A8D;font-size:12px;margin:16px 0 0">
+                This link expires in 24 hours.
+            </p>
+        </div>
+        <div style="background:#F1F5F9;padding:16px 30px;text-align:center">
+            <p style="color:#6C7A8D;font-size:11px;margin:0">FundedControl — Professional Trading Journal</p>
+        </div>
+    </div>
+</body>
+</html>';
+
+    return smtpSend($toEmail, $subject, $htmlBody);
+}
+
+/**
+ * v3.36.0 — short internal notice to ADMIN_NOTIFY_EMAIL (config.php) every time
+ * register.php creates a new pending account. register.php calls this after the INSERT
+ * has already committed and never rolls it back on a failed send — only logs why
+ * (register.php's own responsibility, not this function's) — a signup must never fail
+ * just because this one notification didn't go out.
+ */
+function sendAdminSignupNotification($username, $email) {
+    if (!defined('ADMIN_NOTIFY_EMAIL') || ADMIN_NOTIFY_EMAIL === '') {
+        error_log('Admin signup notification skipped: ADMIN_NOTIFY_EMAIL is not configured in config.php');
+        return false;
+    }
+    $subject = 'FundedControl: new signup awaiting approval';
+    $htmlBody = '<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:0;background:#FAFBFC;font-family:Arial,sans-serif">
+    <div style="max-width:500px;margin:40px auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden">
+        <div style="padding:24px 30px">
+            <h2 style="color:#0B1D3A;font-size:16px;margin:0 0 12px">New signup awaiting approval</h2>
+            <p style="color:#475569;font-size:14px;line-height:1.6;margin:0 0 16px">
+                Username: <strong>' . htmlspecialchars($username) . '</strong><br>
+                Email: <strong>' . htmlspecialchars($email) . '</strong>
+            </p>
+            <p style="color:#6C7A8D;font-size:12px;margin:0">
+                Review it in the admin dashboard (admin.php).
+            </p>
+        </div>
+    </div>
+</body>
+</html>';
+    return smtpSend(ADMIN_NOTIFY_EMAIL, $subject, $htmlBody);
+}
+
+/**
+ * v3.36.0 — optional, off by default (the briefing's own requirement): only sent when
+ * config.php explicitly sets SEND_REJECTION_EMAIL to a truthy value. $reason is shown
+ * verbatim if given — the admin wrote it, so no further validation is applied here
+ * beyond what AdminController::reject() already does (plain trimmed string, length-
+ * capped before it ever reaches this function).
+ */
+function sendRejectionEmail($toEmail, $username, ?string $reason) {
+    $subject = 'Your FundedControl account application';
+    $reasonHtml = $reason ? '<p style="color:#475569;font-size:14px;line-height:1.6;margin:16px 0 0">' . htmlspecialchars($reason) . '</p>' : '';
+    $htmlBody = '<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:0;background:#FAFBFC;font-family:Arial,sans-serif">
+    <div style="max-width:500px;margin:40px auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden">
+        <div style="padding:30px">
+            <h2 style="color:#0B1D3A;font-size:18px;margin:0 0 16px">Hi ' . htmlspecialchars($username) . ',</h2>
+            <p style="color:#475569;font-size:14px;line-height:1.6;margin:0">
+                Your FundedControl account application was not approved.
+            </p>' . $reasonHtml . '
+        </div>
+    </div>
+</body>
+</html>';
+    return smtpSend($toEmail, $subject, $htmlBody);
+}
+
+/**
  * Send password reset email
  */
 function sendPasswordResetEmail($toEmail, $username, $token) {

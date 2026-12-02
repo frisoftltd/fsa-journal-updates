@@ -1,6 +1,7 @@
 <?php
 require_once 'includes/config.php';
 require_once 'includes/auth.php';
+require_once 'includes/helpers.php';
 if (isset($_SESSION['user_id'])) { header('Location: index.php'); exit; }
 
 $error = '';
@@ -20,10 +21,14 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         // verification_sent_at column register.php's own initial send already writes.
         $lastInput = trim($_POST['username'] ?? '');
         if ($lastInput !== '') {
-            $s = $db->prepare("SELECT id, username, email, email_verified, verification_token, verification_sent_at FROM users WHERE username = ? OR email = ?");
+            $s = $db->prepare("SELECT id, username, email, status, email_verified, verification_token, verification_sent_at FROM users WHERE username = ? OR email = ?");
             $s->execute([$lastInput, $lastInput]);
             $u = $s->fetch();
-            if ($u && $u['email'] && (int) ($u['email_verified'] ?? 0) === 0 && !shouldThrottleResend($u['verification_sent_at'])) {
+            // v3.36.0 — a 'pending' account has no verification_token at all yet (only
+            // approve() mints one); resending anything for it would have nothing real to
+            // send. Only an 'approved'-but-not-yet-verified account (the normal window
+            // right after approval, before the link is clicked) can resend.
+            if ($u && $u['email'] && ($u['status'] ?? 'approved') === 'approved' && (int) ($u['email_verified'] ?? 0) === 0 && !shouldThrottleResend($u['verification_sent_at'])) {
                 // Reuses the same token already on file rather than minting a new one —
                 // an old, unclicked verification email still works after a resend instead
                 // of silently becoming invalid.
@@ -39,13 +44,25 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         $s->execute([$lastInput, $lastInput]);
         $u = $s->fetch();
         if ($u && password_verify($_POST['password'],$u['password'])) {
-            // Check if email verified (skip for legacy users without email)
-            if ($u['email'] && isset($u['email_verified']) && $u['email_verified'] == 0) {
-                $error = 'Please verify your email before signing in. Check your inbox.';
-                $showResend = true;
+            // v3.36.0 — status is checked before email_verified, and only ever after the
+            // password has already been confirmed correct: a wrong password still always
+            // says "Invalid username or password" regardless of status, so a login
+            // attempt never reveals whether an account is pending/rejected/suspended to
+            // someone who doesn't actually have the password. Legacy rows predating this
+            // migration default to 'approved' (undefined key, not a real pending/
+            // rejected/suspended value) rather than fail-locking out every existing
+            // session the moment this code deploys ahead of the migration actually
+            // running — see CLAUDE.md's own deploy/migrate-ordering note for why that gap
+            // can exist for a short window.
+            $status = $u['status'] ?? 'approved';
+            $blocked = loginBlockReason($status, (bool) $u['email'], (int) ($u['email_verified'] ?? 0) === 1);
+            if ($blocked !== null) {
+                $error = $blocked['message'];
+                $showResend = $blocked['resend'];
             } else {
                 $_SESSION['user_id'] = $u['id'];
                 $_SESSION['username'] = $u['username'];
+                $db->prepare("UPDATE users SET last_login_at = NOW() WHERE id = ?")->execute([$u['id']]);
                 header('Location: index.php'); exit;
             }
         } else { $error = 'Invalid username or password'; }

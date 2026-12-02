@@ -1,7 +1,12 @@
 <?php
 /**
- * FundedControl — Registration Page (v3.3.0 Phase 4)
- * Email + password signup with verification
+ * FundedControl — Registration Page (v3.36.0)
+ * Open signup, approval-based: a new account is created 'pending' and cannot sign in
+ * (login.php) until a super admin approves it (admin.php) — see includes/auth.php for
+ * the approval email this hands off to once that happens. Supersedes v3.35.0's
+ * REGISTRATION_MODE closed/invite gate, which this release's approval workflow replaces
+ * as the real signup control — a bot can still submit this form, but it only ever lands
+ * in the Pending tab, never able to log in unless a human approves it.
  */
 require_once 'includes/config.php';
 require_once 'includes/auth.php';
@@ -9,29 +14,17 @@ require_once 'includes/auth.php';
 // Already logged in? Go to app
 if (isset($_SESSION['user_id'])) { header('Location: index.php'); exit; }
 
-// v3.35.0 — registration gate. Defaults to 'closed' whenever REGISTRATION_MODE isn't
-// defined at all in config.php, or is set to something this app doesn't recognise — a
-// missing/typo'd config value fails CLOSED, never silently open. 'invite' additionally
-// requires REGISTRATION_INVITE_CODE to be set and matched; 'open' is unrestricted.
-$registrationMode = defined('REGISTRATION_MODE') ? REGISTRATION_MODE : 'closed';
-if (!in_array($registrationMode, ['open', 'invite'], true)) {
-    $registrationMode = 'closed';
-}
-
 $error = '';
 $success = '';
 
-if ($registrationMode !== 'closed' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $username = trim($_POST['username'] ?? '');
     $email = trim($_POST['email'] ?? '');
     $password = $_POST['password'] ?? '';
     $confirm = $_POST['confirm_password'] ?? '';
-    $inviteCode = trim($_POST['invite_code'] ?? '');
 
     // Validate
-    if ($registrationMode === 'invite' && (!defined('REGISTRATION_INVITE_CODE') || REGISTRATION_INVITE_CODE === '' || !hash_equals((string) REGISTRATION_INVITE_CODE, $inviteCode))) {
-        $error = 'Invalid invite code.';
-    } elseif (!$username || !$email || !$password || !$confirm) {
+    if (!$username || !$email || !$password || !$confirm) {
         $error = 'All fields are required';
     } elseif (!isValidUsername($username)) {
         $error = 'Username must be 3-20 characters (letters, numbers, underscore)';
@@ -56,32 +49,30 @@ if ($registrationMode !== 'closed' && $_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($s->fetch()) {
                 $error = 'An account with this email already exists';
             } else {
-                // Create user
-                $token = generateToken();
+                // v3.36.0 — no verification_token is minted at signup at all anymore;
+                // approve() (AdminController, admin.php) generates a fresh one only once
+                // this account is actually approved, same "approval mints the real
+                // token" reasoning the briefing itself states.
                 $hashedPassword = password_hash($password, PASSWORD_DEFAULT);
 
-                // v3.35.0 — verification_sent_at is set here too, not just by the
-                // resend action (login.php): the initial send counts toward the same
-                // 5-minute throttle, so a resend click moments after signing up is
-                // throttled the same way a second resend click would be.
-                $s = $db->prepare("INSERT INTO users (username, email, password, display_name, avatar_color, verification_token, verification_sent_at, email_verified, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW(), 0, NOW())");
+                $s = $db->prepare("INSERT INTO users (username, email, password, display_name, avatar_color, status, email_verified, created_at) VALUES (?, ?, ?, ?, ?, 'pending', 0, NOW())");
                 $s->execute([
                     $username,
                     $email,
                     $hashedPassword,
                     $username,
                     '#' . substr(md5($username), 0, 6),
-                    $token
                 ]);
 
-                // Send verification email
-                $sent = sendVerificationEmail($email, $username, $token);
-
-                if ($sent) {
-                    $success = 'Account created! Check your email (' . htmlspecialchars($email) . ') for a verification link.';
-                } else {
-                    $success = 'Account created! We could not send the verification email. Please contact support.';
+                // Notify the super admin a new signup is waiting — account creation
+                // above has already happened regardless of whether this send succeeds;
+                // a failure here is only ever logged, never rolled back or surfaced to
+                // the person registering.
+                if (!sendAdminSignupNotification($username, $email)) {
+                    error_log("Admin signup notification failed to send: username=$username email=$email");
                 }
+
+                $success = 'Your account is awaiting approval. We will email you once it has been reviewed.';
             }
         }
     }
@@ -212,42 +203,32 @@ body{background:var(--fc-bg);color:var(--fc-text);font-family:var(--font-head);m
       <p>Start journaling your trades in 5 minutes</p>
     </div>
 
-    <?php if($registrationMode === 'closed'): ?>
-      <div class="error">Registration is currently closed. Contact Acrob if you need an account.</div>
-    <?php else: ?>
-      <?php if($error): ?><div class="error"><?= htmlspecialchars($error) ?></div><?php endif; ?>
-      <?php if($success): ?><div class="success"><?= $success ?></div><?php endif; ?>
+    <?php if($error): ?><div class="error"><?= htmlspecialchars($error) ?></div><?php endif; ?>
+    <?php if($success): ?><div class="success"><?= htmlspecialchars($success) ?></div><?php endif; ?>
 
-      <?php if(!$success): ?>
-      <form method="POST">
-        <?php if($registrationMode === 'invite'): ?>
+    <?php if(!$success): ?>
+    <form method="POST">
+      <div class="form-group">
+        <label>Username</label>
+        <input type="text" name="username" placeholder="e.g. acrob" required autofocus value="<?= htmlspecialchars($_POST['username'] ?? '') ?>">
+      </div>
+      <div class="form-group">
+        <label>Email</label>
+        <input type="email" name="email" placeholder="trader@example.com" required value="<?= htmlspecialchars($_POST['email'] ?? '') ?>">
+      </div>
+      <div class="form-row">
         <div class="form-group">
-          <label>Invite Code</label>
-          <input type="text" name="invite_code" placeholder="Invite code" required value="<?= htmlspecialchars($_POST['invite_code'] ?? '') ?>">
-        </div>
-        <?php endif; ?>
-        <div class="form-group">
-          <label>Username</label>
-          <input type="text" name="username" placeholder="e.g. acrob" required autofocus value="<?= htmlspecialchars($_POST['username'] ?? '') ?>">
+          <label>Password</label>
+          <input type="password" name="password" placeholder="••••••••" required>
+          <div class="pw-hint">Min 8 characters</div>
         </div>
         <div class="form-group">
-          <label>Email</label>
-          <input type="email" name="email" placeholder="trader@example.com" required value="<?= htmlspecialchars($_POST['email'] ?? '') ?>">
+          <label>Confirm Password</label>
+          <input type="password" name="confirm_password" placeholder="••••••••" required>
         </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label>Password</label>
-            <input type="password" name="password" placeholder="••••••••" required>
-            <div class="pw-hint">Min 8 characters</div>
-          </div>
-          <div class="form-group">
-            <label>Confirm Password</label>
-            <input type="password" name="confirm_password" placeholder="••••••••" required>
-          </div>
-        </div>
-        <button type="submit" class="btn-register">Create Account</button>
-      </form>
-      <?php endif; ?>
+      </div>
+      <button type="submit" class="btn-register">Create Account</button>
+    </form>
     <?php endif; ?>
 
     <div class="login-link">

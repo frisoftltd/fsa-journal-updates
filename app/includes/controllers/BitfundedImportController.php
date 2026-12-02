@@ -309,7 +309,7 @@ class BitfundedImportController {
                     // an unattended import, and this is what lets EXIT_NO_TARGET count it
                     // correctly without waiting for a future edit to trigger the compute.
                     $riskFields = computeTradeRiskFields($this->db, $newTradeId);
-                    persistTradeRiskFields($this->db, $newTradeId, $riskFields);
+                    persistTradeRiskFields($this->db, $newTradeId, $this->uid, $riskFields);
                     $inserted++;
                 }
             }

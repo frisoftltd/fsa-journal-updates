@@ -569,13 +569,24 @@ function reportCardBlockWindow(string $date, string $startUtc, string $endUtc): 
     return [$start, $end];
 }
 
-/** Writes computeTradeRiskFields()'s output onto the row. Separate from the compute step so a caller can inspect the values (e.g. for a response) before/without persisting, though every current caller persists immediately. */
-function persistTradeRiskFields(PDO $db, int $tradeId, array $fields): void {
+/**
+ * Writes computeTradeRiskFields()'s output onto the row. Separate from the compute step so
+ * a caller can inspect the values (e.g. for a response) before/without persisting, though
+ * every current caller persists immediately.
+ *
+ * v3.34.0 — $userId is now required and scopes the UPDATE (AND user_id=?). Both existing
+ * callers (TradeController::saveTrade(), already ownership-gated before this is reached;
+ * BitfundedImportController::confirm(), always called with a trade id it either just
+ * matched against its own already-owned challenge or just inserted itself with this same
+ * user_id) already only ever reach here with a trade genuinely owned by $userId — this is
+ * defense in depth, not a behavior change for either of them.
+ */
+function persistTradeRiskFields(PDO $db, int $tradeId, int $userId, array $fields): void {
     $db->prepare(
-        "UPDATE trades SET balance_at_day_start=?, planned_risk_pct=?, actual_risk_pct=?, risk_deviation_pct=?, target_r=?, clean_rep=?, exit_quality=? WHERE id=?"
+        "UPDATE trades SET balance_at_day_start=?, planned_risk_pct=?, actual_risk_pct=?, risk_deviation_pct=?, target_r=?, clean_rep=?, exit_quality=? WHERE id=? AND user_id=?"
     )->execute([
         $fields['balance_at_day_start'], $fields['planned_risk_pct'], $fields['actual_risk_pct'],
         $fields['risk_deviation_pct'], $fields['target_r'], $fields['clean_rep'], $fields['exit_quality'],
-        $tradeId,
+        $tradeId, $userId,
     ]);
 }

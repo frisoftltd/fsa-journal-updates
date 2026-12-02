@@ -138,6 +138,15 @@ class TradeController {
         $ch = getActiveChallenge();
         $chId = $ch['id'] ?? null;
 
+        // v3.34.0 — a trade saved with no challenge at all becomes an orphan that later
+        // reads as belonging to EVERY challenge this account ever creates (the shared
+        // "challenge_id=? OR challenge_id IS NULL" scoping rule every other controller
+        // relies on) — reject a brand-new trade outright rather than let that trap happen
+        // silently. Editing an existing trade is unaffected; this only gates add().
+        if (!$isUpdate && !$chId) {
+            jsonError('Create a challenge first — a new trade needs an active challenge to belong to.');
+        }
+
         // v3.17.1 — registering a NEW trade is blocked while any trade limit is reached;
         // editing an existing one (check-ins, planned_margin, notes, closing) is always
         // allowed, per the briefing's own "only new entries are blocked." This is the
@@ -227,6 +236,17 @@ class TradeController {
             if ($isUpdate) {
                 $trade_id = validId($d['id'] ?? 0);
                 if (!$trade_id) jsonError('Invalid trade ID');
+                // v3.34.0 — ownership gate, checked up front: everything below this point
+                // (trade_variables, trade_journal, trade_checkins, persistTradeRiskFields)
+                // used to trust $trade_id blindly once the UPDATE below returned, instead
+                // of checking whether that UPDATE actually matched a row of THIS user's.
+                // Same SELECT-then-proceed pattern every other controller in this app uses
+                // (e.g. ChallengeController::update()) — fail loudly here, before anything
+                // is touched, rather than silently no-op the main UPDATE and still let a
+                // caller write into another user's trade's side tables.
+                $owns = $this->db->prepare("SELECT id FROM trades WHERE id=? AND user_id=?");
+                $owns->execute([$trade_id, $this->uid]);
+                if (!$owns->fetch()) jsonError('Trade not found.');
                 $update_vals = array_map(fn($k) => ($d[$k] ?? null) ?: null, $cols);
                 $update_vals[] = $singleScreenshot;
                 $update_vals[] = $screenshotsJson;
@@ -278,7 +298,7 @@ class TradeController {
             // recomputes them from a real fill (v3.16.1 B2) —
             // balance_at_day_start/planned_risk_pct/clean_rep, which only need
             // trade_date/challenge_id/stop/target/journal, populate immediately.
-            persistTradeRiskFields($this->db, $finalTradeId, computeTradeRiskFields($this->db, $finalTradeId));
+            persistTradeRiskFields($this->db, $finalTradeId, $this->uid, computeTradeRiskFields($this->db, $finalTradeId));
         } catch (Throwable $e) {
             http_response_code(500);
             echo json_encode(['success' => false, 'error' => $e->getMessage()]);
@@ -322,8 +342,11 @@ class TradeController {
 
         $validActionCodes = array_column(journalActions(), 'code');
 
-        $rs = $this->db->prepare("SELECT result FROM trades WHERE id=?");
-        $rs->execute([$tradeId]);
+        // v3.34.0 — scoped by user_id too, defense in depth: saveTrade() already verifies
+        // ownership before calling here, but this keeps saveJournal() itself safe even if
+        // a future caller forgets that gate.
+        $rs = $this->db->prepare("SELECT result FROM trades WHERE id=? AND user_id=?");
+        $rs->execute([$tradeId, $this->uid]);
         $isClosed = in_array($rs->fetchColumn(), ['Win', 'Loss', 'Break Even'], true);
 
         $upsert = $this->db->prepare(

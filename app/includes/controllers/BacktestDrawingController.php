@@ -116,9 +116,11 @@ class BacktestDrawingController {
         $d = jsonInput();
         $id = validId($d['id'] ?? 0);
         if (!$id) jsonError('Invalid drawing id.');
-        $row = $this->db->prepare("SELECT bd.id FROM backtest_drawings bd JOIN backtest_sessions bs ON bs.id=bd.session_id WHERE bd.id=? AND bs.user_id=?");
+        $row = $this->db->prepare("SELECT bd.session_id FROM backtest_drawings bd JOIN backtest_sessions bs ON bs.id=bd.session_id WHERE bd.id=? AND bs.user_id=?");
         $row->execute([$id, $this->uid]);
-        if (!$row->fetch()) jsonError('Drawing not found.');
+        $drawing = $row->fetch();
+        if (!$drawing) jsonError('Drawing not found.');
+        $sessionId = (int) $drawing['session_id'];
 
         $sets = [];
         $params = [];
@@ -138,13 +140,34 @@ class BacktestDrawingController {
         // into-a-trade case, which clears linked_order_id while setting linked_trade_id
         // in the SAME call -- is still honoured, not silently skipped the way isset()
         // would treat it.
+        //
+        // v3.34.0 — a submitted id is only ever written if it actually resolves to a row
+        // this caller can legitimately link to; anything else (someone else's trade/order,
+        // a typo'd id, an order from a different session) is nulled rather than trusted
+        // blind. linked_trade_id checks user ownership (a backtest trade carries its own
+        // user_id directly); linked_order_id checks it belongs to THIS drawing's own
+        // session specifically, since an order has no user_id column of its own.
         if (array_key_exists('linked_trade_id', $d)) {
+            $linkedTradeId = null;
+            $rawTradeId = $d['linked_trade_id'] !== null ? validId($d['linked_trade_id']) : null;
+            if ($rawTradeId) {
+                $ot = $this->db->prepare("SELECT id FROM trades WHERE id=? AND user_id=?");
+                $ot->execute([$rawTradeId, $this->uid]);
+                if ($ot->fetch()) $linkedTradeId = $rawTradeId;
+            }
             $sets[] = 'linked_trade_id=?';
-            $params[] = $d['linked_trade_id'] !== null ? validId($d['linked_trade_id']) : null;
+            $params[] = $linkedTradeId;
         }
         if (array_key_exists('linked_order_id', $d)) {
+            $linkedOrderId = null;
+            $rawOrderId = $d['linked_order_id'] !== null ? validId($d['linked_order_id']) : null;
+            if ($rawOrderId) {
+                $oo = $this->db->prepare("SELECT id FROM backtest_pending_orders WHERE id=? AND session_id=?");
+                $oo->execute([$rawOrderId, $sessionId]);
+                if ($oo->fetch()) $linkedOrderId = $rawOrderId;
+            }
             $sets[] = 'linked_order_id=?';
-            $params[] = $d['linked_order_id'] !== null ? validId($d['linked_order_id']) : null;
+            $params[] = $linkedOrderId;
         }
         if (!$sets) jsonError('Nothing to update.');
         $params[] = $id;

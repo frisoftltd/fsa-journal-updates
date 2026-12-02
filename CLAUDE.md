@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-02 (v3.33.0 — Custom capital gets its own independent risk ladder, no longer borrowed from Bitfunded Altcoin or any other challenge)
+**Last Updated:** 2026-12-02 (v3.34.0 — Multi-account hardening Phase 1: fixed a confirmed cross-user write in update_trade, plus three smaller hygiene fixes)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.33.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.34.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -902,6 +902,76 @@ challenge. The last typed capital is remembered via `localStorage` key
 `fc_calc_custom_capital` (restored when Custom capital is re-selected) — calculator-only,
 nothing written to the database. No schema change, no migration.
 
+### Multi-account hardening, Phase 1 (v3.34.0)
+
+A findings report investigating multi-account support (no code changes, that turn) surfaced
+one confirmed, exploitable cross-user bug and a few smaller hygiene gaps. This release fixes
+all of them. No schema change, no migration.
+
+**The confirmed bug**: `TradeController::saveTrade()`'s update path (`update_trade`) did the
+main row's own `UPDATE trades SET ... WHERE id=? AND user_id=?` correctly, but never checked
+whether that UPDATE actually matched anything before continuing — `$finalTradeId` was set to
+the submitted id regardless, and everything after it (`trade_variables` delete+insert,
+`saveJournal()`'s upsert into `trade_journal`/`trade_checkins`, `persistTradeRiskFields()`'s
+own `UPDATE trades`) trusted that id blind. Any logged-in user could tamper with another
+user's trade's journal entries, strategy-variable answers, check-ins, and risk/sizing
+columns just by submitting a different (easily enumerable, since `trades.id` is one global
+auto-increment) trade id. Fixed with one up-front ownership gate (`SELECT id FROM trades
+WHERE id=? AND user_id=?`, `jsonError('Trade not found.')` if it doesn't match) before
+anything else in that branch runs — same SELECT-then-proceed pattern already used
+everywhere else in this codebase (e.g. `ChallengeController::update()`).
+
+**Defense in depth on the two shared helpers**: `helpers.php::persistTradeRiskFields()` now
+takes a required `$userId` and scopes its own `UPDATE trades` with `AND user_id=?`; both of
+its callers (`TradeController`, `BitfundedImportController::confirm()`) were updated to pass
+it — in both cases the id they already pass was genuinely owned by that user before this
+change (`BitfundedImportController`'s own ids always come from a challenge already validated
+as owned in `parseRequest()`, or from an INSERT it just made with that same user_id), so this
+is hardening, not a behavior change for either. `saveJournal()` (private, exactly one call
+site) had its own unscoped `SELECT result FROM trades WHERE id=?` scoped by `user_id` too.
+Checked every other caller of both — `saveJournal()` has none; `persistTradeRiskFields()`'s
+one other caller was already safe — no second instance of the bug exists anywhere else in
+this codebase (an extensive audit of every controller found none, written up in the
+findings report this release closes out).
+
+**`get_user` no longer returns the account's own password hash** (`ProfileController`) —
+confirmed first that nothing in `app/js/` ever read it.
+
+**`BacktestDrawingController::update()`** now verifies `linked_trade_id` (against
+`trades.user_id`) and `linked_order_id` (against the drawing's own `backtest_pending_orders.
+session_id`) before writing either — previously only `validId()`'s positive-integer check
+ran, so a foreign id could be saved (low real-world impact, since nothing reads through that
+id to expose another user's data — still worth closing). An id that doesn't resolve is saved
+as `null`, not rejected outright, so the rest of a points/settings update in the same call
+still goes through.
+
+**Orphan-trade guard**: logging a brand-new trade (`add_trade`) with no active challenge now
+fails with `'Create a challenge first — a new trade needs an active challenge to belong to.'`
+instead of silently inserting `challenge_id=NULL` — the findings report flagged this as a
+real trap: a NULL-challenge trade reads as belonging to EVERY challenge the account ever
+creates afterward (the shared `challenge_id=? OR challenge_id IS NULL` scoping rule). Editing
+an existing trade is unaffected; this only gates a brand-new insert. The report also asked
+for a count of any existing `challenge_id IS NULL` rows across all users — **not run**, no
+live database is reachable from this environment; the exact query is in that report for
+Acrob to run himself, and no data was touched here either way.
+
+**Tested** via a new `app/tests/trade_ownership_guard.php` self-test (16/16 assertions,
+`php app/tests/trade_ownership_guard.php`) — no real database, no network. Each of three
+cases (cross-user attempt, the caller's own legitimate update, a nonexistent id) runs the
+real `TradeController::update()` in its own PHP CLI subprocess against a tiny fake PDO
+(`ReflectionClass::newInstanceWithoutConstructor()` + injecting `$db`/`$uid` directly, same
+DB-less convention as `app/tests/bitfunded_import_sign_guard.php`) — run as a real subprocess
+specifically so the stubbed `jsonError()`/`jsonResponse()` can call a real `exit()`, matching
+production exactly, rather than an in-process exception trick that `saveTrade()`'s own
+`catch (Throwable $e)` would otherwise intercept. Proves: a cross-user id is rejected before
+the main UPDATE or any side table is touched; the caller's own update still reaches every one
+of those writes with the right ids; a nonexistent id is rejected the same way. Could not run
+this against a real MySQL server — none reachable from this environment, stated plainly
+rather than assumed covered. Regression (creating a trade, editing a trade, saving a journal,
+the calculator flow) verified by re-reading the full changed method end to end — every
+existing branch is untouched except the new guards, which only add an early, clearly-worded
+exit for exactly the cases described above.
+
 ## 2. ARCHITECTURE — MODULAR BACKEND
 
 ### The Core Principle
@@ -1426,7 +1496,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.33.0
+Current Version: v3.34.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

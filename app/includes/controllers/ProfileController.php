@@ -39,7 +39,6 @@ class ProfileController {
             'profit_target_pct'   => $ch['profit_target_pct'] ?? 8,
             'active_challenge_id' => $ch['id'] ?? null,
             'active_challenge_name' => $ch['name'] ?? 'Default',
-            'password'            => $u['password'] ?? '',
         ]);
     }
 

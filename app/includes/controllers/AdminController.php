@@ -188,6 +188,92 @@ class AdminController {
         jsonResponse(['success' => true, 'email_sent' => true]);
     }
 
+    /** Stat cards, the 10 newest signups and the 10 latest audit rows for the landing view. */
+    public function getOverview() {
+        $counts = $this->statusCounts();
+        $row = $this->db->query("SELECT
+            SUM(created_at >= (NOW() - INTERVAL 7 DAY)) AS signups_7d,
+            SUM(last_login_at >= (NOW() - INTERVAL 7 DAY)) AS active_7d
+            FROM users")->fetch();
+        $recent = $this->db->query("SELECT id, username, email, status, is_admin, email_verified, created_at FROM users ORDER BY created_at DESC, id DESC LIMIT 10")->fetchAll();
+        foreach ($recent as &$u) { $u['id'] = (int) $u['id']; $u['is_admin'] = (int) $u['is_admin']; $u['email_verified'] = (int) $u['email_verified']; }
+        unset($u);
+        jsonResponse([
+            'counts' => $counts,
+            'total' => array_sum($counts),
+            'signups_7d' => (int) ($row['signups_7d'] ?? 0),
+            'active_7d' => (int) ($row['active_7d'] ?? 0),
+            'recent_signups' => $recent,
+            'recent_audit' => $this->auditRows(10),
+        ]);
+    }
+
+    /** Full audit log view, newest first (default 200 rows, at most 500). */
+    public function getAudit() {
+        $limit = max(1, min(500, (int) ($_GET['limit'] ?? 200)));
+        jsonResponse(['audit' => $this->auditRows($limit)]);
+    }
+
+    /**
+     * Rejects many pending users at once. One transaction, one 'bulk_reject' audit row per
+     * user actually rejected; no rejection email is sent. Anything else is skipped and reported.
+     */
+    public function bulkReject() {
+        $d = jsonInput();
+        $ids = array_values(array_unique(array_filter(array_map('validId', (array) ($d['ids'] ?? [])))));
+        if (!$ids) jsonError('No users selected.');
+        if (count($ids) > 100) jsonError('Select at most 100 users at a time.');
+        $reason = trim((string) ($d['reason'] ?? ''));
+        $detail = $reason !== '' ? substr('bulk: ' . $reason, 0, 255) : 'bulk';
+
+        $sel = $this->db->prepare("SELECT id, status, is_admin FROM users WHERE id = ?");
+        $upd = $this->db->prepare("UPDATE users SET status = 'rejected' WHERE id = ? AND status = 'pending'");
+        $rejected = 0; $skipped = [];
+        $this->db->beginTransaction();
+        try {
+            foreach ($ids as $id) {
+                $sel->execute([$id]);
+                $why = self::bulkRejectSkipReason($sel->fetch() ?: null, $this->uid);
+                if ($why !== null) { $skipped[] = ['id' => $id, 'reason' => $why]; continue; }
+                $upd->execute([$id]);
+                $this->logAudit('bulk_reject', $id, $detail);
+                $rejected++;
+            }
+            $this->db->commit();
+        } catch (Throwable $e) {
+            $this->db->rollBack();
+            error_log('Bulk reject failed: ' . $e->getMessage());
+            jsonError('Bulk reject failed. Nothing was changed.');
+        }
+        jsonResponse(['success' => true, 'rejected' => $rejected, 'skipped' => $skipped]);
+    }
+
+    /** Why a bulk-reject candidate must be left alone, or null when it may be rejected. */
+    public static function bulkRejectSkipReason(?array $row, int $actingUserId): ?string {
+        if (!$row) return 'not found';
+        if ((int) $row['id'] === $actingUserId) return 'your own account';
+        if ((int) ($row['is_admin'] ?? 0) === 1) return 'admin account';
+        if (($row['status'] ?? '') !== 'pending') return 'not pending';
+        return null;
+    }
+
+    private function statusCounts(): array {
+        $counts = array_fill_keys(self::STATUSES, 0);
+        foreach ($this->db->query("SELECT status, COUNT(*) AS n FROM users GROUP BY status")->fetchAll() as $r) {
+            if (isset($counts[$r['status']])) $counts[$r['status']] = (int) $r['n'];
+        }
+        return $counts;
+    }
+
+    private function auditRows(int $limit): array {
+        $limit = max(1, min(500, $limit));
+        return $this->db->query("SELECT a.id, a.action, a.detail, a.created_at, au.username AS admin_username, tu.username AS target_username
+            FROM admin_audit_log a
+            LEFT JOIN users au ON au.id = a.admin_user_id
+            LEFT JOIN users tu ON tu.id = a.target_user_id
+            ORDER BY a.id DESC LIMIT {$limit}")->fetchAll();
+    }
+
     private function bodyId() {
         $d = jsonInput();
         return $d['id'] ?? 0;

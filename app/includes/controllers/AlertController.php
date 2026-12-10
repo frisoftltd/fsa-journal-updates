@@ -15,6 +15,7 @@ class AlertController {
 
     public function getAlerts() {
         $ch = getActiveChallenge();
+        if (!$ch) jsonResponse([]); // new account, no challenge yet: nothing to alert on
         $chId = $ch['id'] ?? 0;
         $alerts = [];
 

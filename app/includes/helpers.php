@@ -104,6 +104,11 @@ function loginBlockReason(string $status, bool $hasEmail, bool $emailVerified): 
     return null;
 }
 
+/** Where a freshly signed-in user lands: admins on the admin dashboard, everyone else in the app. */
+function loginLandingPage(array $user): string {
+    return (int) ($user['is_admin'] ?? 0) === 1 ? 'admin.php' : 'index.php';
+}
+
 /**
  * Sanitize numeric input — always returns float
  */

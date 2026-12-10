@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-10 (v3.36.1 — activation email resend, 24h link expiry, honest resend failures, success mail log line)
+**Last Updated:** 2026-12-10 (v3.37.0 — admin dashboard redesign, bulk reject, admins land on admin.php, no-challenge alerts fix)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.36.1 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.37.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -1078,6 +1078,10 @@ boundaries. **Could not test the real SMTP send or anything against a real MySQL
 live check (a reset email to a real inbox, then the full flow) is the real verification this
 needs. `php -l` clean on every changed/new file.
 
+### Admin dashboard redesign (v3.37.0)
+
+`admin.php` now uses the main app's own `css/style.css` + `css/brand.css`, sidebar/topbar markup and `.kpi`/`.card`/`.table-wrap` classes, with three hash views (`#dashboard`, `#users`, `#audit`) and a pending badge on Users. Users are fetched once (`status=all`) and filtered, searched and sorted client-side; the status tabs are the status filter. Reject, Suspend, Approve, Resend and bulk reject all go through one confirm dialog. `bulkReject()` rejects only pending, non-admin, non-self users in one transaction, writes one `bulk_reject` audit row per user, and sends no email. `login.php` sends `is_admin=1` users to `admin.php` (`loginLandingPage()`); everyone else still lands on `index.php`. `AlertController::getAlerts()` returns `[]` when a user has no active challenge.
+
 ### Activation email resend and expiry (v3.36.1)
 
 Verification links expire 24h after `users.verification_sent_at` (`verificationTokenExpired()`, `verify.php`; a null send time is not enforced). Every resend mints a fresh token and timestamp, written only after the send succeeds. Eligibility is one rule, `activationResendState()` (approved, has email, unverified, outside the 5-minute throttle), shared by the login-page form (generic reply, honest only when an eligible send fails) and the admin "Resend activation email" button (`AdminController::resendActivation()`, audit action `resend_activation`). `reactivate()` only sets `status='approved'`: it mints no token and sends no email. `smtpSend()` logs `SMTP sent: action=<name> domain=<domain>` on success, never the address.
@@ -1519,7 +1523,7 @@ File uploads go through `fetch()` directly with `FormData`.
 | Reviews | `get_reviews`, `save_review` (legacy); `ReviewEngineController` for the generated insights feed |
 | Report Card | `get_report_card`, `save_report_card`, `get_report_card_history`, block/template/mantra/ticker CRUD, `run_ai_review`, `run_weekly_ai_review`, `get_ai_reviews`, `acknowledge_ai_finding` |
 | Backtesting | `get_backtest_session`, `get_backtest_results` (metrics/trade-list for the Results page), `get_backtest_candles`, `backtest_advance`, `backtest_rewind`, `backtest_place_order`, `backtest_cancel_order`, `backtest_close_position`, drawing CRUD via `BacktestDrawingController`, `get_gate1_settings`/`save_gate1_settings` via `Gate1SettingsController` |
-| Admin (v3.36.0) | `get_admin_users`, `admin_approve_user`, `admin_reject_user`, `admin_suspend_user`, `admin_reactivate_user`, `admin_resend_activation` (v3.36.1) — all via `AdminController`, gated by `requireAdmin()` in its constructor |
+| Admin (v3.36.0) | `get_admin_users`, `admin_approve_user`, `admin_reject_user`, `admin_suspend_user`, `admin_reactivate_user`, `admin_resend_activation` (v3.36.1), `get_admin_overview`, `get_admin_audit`, `admin_bulk_reject` (v3.37.0) — all via `AdminController`, gated by `requireAdmin()` in its constructor |
 
 Full per-action method/controller/description table is in the archive if you need it —
 this condensed version is enough to know which controller owns a given feature.
@@ -1746,7 +1750,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.36.1
+Current Version: v3.37.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

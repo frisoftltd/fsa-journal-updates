@@ -1,15 +1,19 @@
 <?php
 /**
- * FundedControl — Super Admin Dashboard (v3.36.0)
- * Standalone page (not part of the index.php SPA, same pattern as login.php/register.php)
- * — requireAdmin() (helpers.php) gates the page itself here, and gates every one of its
- * own API actions again independently (AdminController's constructor) — hiding the nav
- * link alone would never be enough on its own.
+ * FundedControl — Super Admin Dashboard (v3.37.0)
+ * Standalone page on the main app's own sidebar/topbar/cards (css/style.css + brand.css).
+ * requireAdmin() gates the page and, again, every API action it calls (AdminController).
  */
 require_once 'includes/config.php';
 require_once 'includes/helpers.php';
 requireLogin();
 requireAdmin();
+$u = currentUser();
+$__assetVer = 'dev';
+$__versionData = is_file(__DIR__ . '/version.json') ? json_decode((string) file_get_contents(__DIR__ . '/version.json'), true) : null;
+if (is_array($__versionData) && !empty($__versionData['current_version'])) $__assetVer = $__versionData['current_version'];
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+$__name = $u['display_name'] ?? $u['username'];
 ?><!DOCTYPE html>
 <html lang="en">
 <head>
@@ -17,81 +21,177 @@ requireAdmin();
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>FundedControl — Admin</title>
 <link rel="icon" type="image/x-icon" href="favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="favicon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css?v=<?= urlencode($__assetVer) ?>">
+<link rel="stylesheet" href="css/brand.css?v=<?= urlencode($__assetVer) ?>">
 <style>
-*{margin:0;padding:0;box-sizing:border-box}
-body{background:#FAFBFC;color:#0B1D3A;font-family:'Outfit',sans-serif;padding:32px}
-.wrap{max-width:1200px;margin:0 auto}
-.topbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:24px}
-h1{font-size:22px;font-weight:600}
-.topbar a{color:#1A56DB;text-decoration:none;font-size:13px;font-weight:500}
-.topbar a:hover{text-decoration:underline}
-.tabs{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap}
-.tabs button{
-    background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;padding:8px 14px;
-    font-family:'Outfit',sans-serif;font-size:13px;font-weight:500;color:#6C7A8D;cursor:pointer;
-}
-.tabs button.active{background:#1A56DB;color:#FFFFFF;border-color:#1A56DB}
-.tabs button .badge{
-    display:inline-block;margin-left:6px;background:#F59E0B;color:#FFFFFF;border-radius:10px;
-    padding:1px 7px;font-size:11px;font-weight:600;
-}
-.tabs button.active .badge{background:rgba(255,255,255,0.25)}
-.card{background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;overflow:hidden}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th{text-align:left;padding:10px 12px;background:#F1F5F9;color:#6C7A8D;font-size:11px;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap}
-td{padding:10px 12px;border-top:1px solid #F1F5F9;vertical-align:middle;white-space:nowrap}
-tr:hover td{background:#FAFBFC}
-.empty td{text-align:center;color:#6C7A8D;padding:30px;white-space:normal}
-.status-pending{color:#F59E0B;font-weight:600}
-.status-approved{color:#0FA958;font-weight:600}
-.status-rejected{color:#DC3545;font-weight:600}
-.status-suspended{color:#DC3545;font-weight:600}
-.tag-admin,.tag-you{font-size:10px;border-radius:4px;padding:1px 5px;margin-left:4px;font-weight:600}
-.tag-admin{background:#E3EEFF;color:#1A56DB}
-.tag-you{background:#F1F5F9;color:#6C7A8D}
-.actions button{
-    background:#F1F5F9;border:1px solid #E2E8F0;border-radius:6px;padding:5px 10px;
-    font-family:'Outfit',sans-serif;font-size:12px;font-weight:500;cursor:pointer;margin-right:4px;
-}
-.actions button:hover{background:#E2E8F0}
-.actions button.approve{background:#0FA958;color:#FFFFFF;border-color:#0FA958}
-.actions button.reject,.actions button.suspend{background:#DC3545;color:#FFFFFF;border-color:#DC3545}
-.actions button.reactivate{background:#1A56DB;color:#FFFFFF;border-color:#1A56DB}
+.adm-view{display:none}.adm-view.active{display:block}
+.adm-kpis{grid-template-columns:repeat(4,1fr)}
+.adm-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.adm-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.adm-toolbar input[type=search]{flex:1;min-width:180px;max-width:320px}
+.adm-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.adm-tabs button.active{background:var(--blue);color:#fff;border-color:var(--blue)}
+.adm-count{margin-left:6px;opacity:.75}
+th.sortable{cursor:pointer;user-select:none}
+th.sortable.sorted::after{content:' ▲'}th.sortable.sorted.desc::after{content:' ▼'}
+.adm-list{list-style:none}
+.adm-list li{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.adm-list li:last-child{border-bottom:none}
+.adm-sub{font-size:11px;color:var(--text3)}
+.adm-act{display:flex;gap:4px;flex-wrap:wrap}
+.adm-badge-suspended{background:var(--bg3);color:var(--text3);border:1px solid var(--border)}
+.adm-tag{font-size:10px;border-radius:4px;padding:1px 5px;margin-left:4px;font-weight:600;background:var(--bg3);color:var(--text3)}
+.adm-bulk{display:none;align-items:center;gap:10px;padding:8px 12px;margin-bottom:12px;background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px}
+.adm-bulk.show{display:flex}
+.adm-empty{text-align:center;color:var(--text3);padding:26px}
+.adm-modal textarea{width:100%;min-height:70px}
+.adm-nav-badge{display:none;margin-left:auto;background:var(--orange,#F59E0B);color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;font-weight:600}
+body.sidebar-collapsed .adm-nav-badge{display:none!important}
+@media(max-width:900px){.adm-kpis{grid-template-columns:repeat(2,1fr)}.adm-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
-<div class="wrap">
+<script>if (localStorage.getItem('fc_sidebar_collapsed') === '1') document.body.classList.add('sidebar-collapsed');</script>
+<div class="app">
+
+<aside class="sidebar" id="adm-sidebar">
+  <div class="sidebar-logo">
+    <img src="media/fc-logo.png" alt="FC" style="height:32px;width:auto;border-radius:6px">
+    <div>
+      <h1>FundedControl</h1>
+      <p>Get Funded. Stay Funded.</p>
+    </div>
+    <button class="sidebar-collapse-btn" id="sidebar-collapse-btn" onclick="toggleSidebarCollapse()" title="Collapse sidebar">‹</button>
+  </div>
+  <div class="sidebar-scroll">
+  <nav class="nav">
+    <div class="nav-section">Admin</div>
+    <a href="#dashboard" data-view="dashboard"><span class="icon">📊</span><span class="nav-label">Dashboard</span></a>
+    <a href="#users" data-view="users"><span class="icon">👥</span><span class="nav-label">Users</span><span class="adm-nav-badge" id="nav-pending-badge"></span></a>
+    <a href="#audit" data-view="audit"><span class="icon">📜</span><span class="nav-label">Audit Log</span></a>
+    <div class="nav-section">Account</div>
+    <a href="index.php"><span class="icon">↩️</span><span class="nav-label">Back to App</span></a>
+    <a href="index.php#profile"><span class="icon">👤</span><span class="nav-label">Profile</span></a>
+    <a href="logout.php"><span class="icon">🚪</span><span class="nav-label">Logout</span></a>
+  </nav>
+  <div class="sidebar-bottom">
+    <div class="sidebar-user" data-tooltip="<?= htmlspecialchars($__name) ?>">
+      <div class="avatar" style="background:<?= htmlspecialchars($u['avatar_color'] ?? '#4f7cff') ?>"><?= htmlspecialchars(strtoupper(substr($__name, 0, 1))) ?></div>
+      <div class="user-info">
+        <div class="user-name"><?= htmlspecialchars($__name) ?></div>
+        <div class="user-role">Super admin</div>
+      </div>
+    </div>
+  </div>
+  </div>
+</aside>
+
+<main class="main">
   <div class="topbar">
-    <h1>Admin — User Approvals</h1>
-    <a href="index.php">← Back to app</a>
+    <div style="display:flex;align-items:center;gap:12px">
+      <button class="hamburger" id="hamburger-btn" aria-label="Menu">☰</button>
+      <h2 id="adm-title">Dashboard</h2>
+    </div>
+    <div class="topbar-right">
+      <button class="btn btn-ghost btn-sm" onclick="refreshAll()">↻ Refresh</button>
+    </div>
   </div>
 
-  <div class="tabs">
-    <button data-status="pending">Pending <span class="badge" id="count-pending">0</span></button>
-    <button data-status="approved">Approved <span class="badge" id="count-approved">0</span></button>
-    <button data-status="rejected">Rejected <span class="badge" id="count-rejected">0</span></button>
-    <button data-status="suspended">Suspended <span class="badge" id="count-suspended">0</span></button>
-    <button data-status="all">All</button>
+  <!-- DASHBOARD -->
+  <div class="page adm-view" id="view-dashboard">
+    <div class="kpi-grid adm-kpis">
+      <div class="kpi"><div class="kpi-label">Total users</div><div class="kpi-val blue" id="k-total">—</div></div>
+      <div class="kpi"><div class="kpi-label">Pending approval</div><div class="kpi-val orange" id="k-pending">—</div></div>
+      <div class="kpi"><div class="kpi-label">Approved</div><div class="kpi-val green" id="k-approved">—</div></div>
+      <div class="kpi"><div class="kpi-label">Rejected</div><div class="kpi-val red" id="k-rejected">—</div></div>
+      <div class="kpi"><div class="kpi-label">Suspended</div><div class="kpi-val red" id="k-suspended">—</div></div>
+      <div class="kpi"><div class="kpi-label">Signups, last 7 days</div><div class="kpi-val" id="k-signups">—</div></div>
+      <div class="kpi"><div class="kpi-label">Active, last 7 days</div><div class="kpi-val" id="k-active">—</div></div>
+    </div>
+    <div class="adm-grid">
+      <div class="card">
+        <div class="card-title">Recent signups</div>
+        <ul class="adm-list" id="recent-signups"><li class="adm-empty">Loading…</li></ul>
+      </div>
+      <div class="card">
+        <div class="card-title">Recent activity <a href="#audit" style="font-size:10px">View all</a></div>
+        <ul class="adm-list" id="recent-audit"><li class="adm-empty">Loading…</li></ul>
+      </div>
+    </div>
   </div>
 
-  <div class="card">
-    <table>
-      <thead>
-        <tr>
-          <th>ID</th><th>Username</th><th>Email</th><th>Status</th><th>Verified</th>
-          <th>Created</th><th>Last Login</th><th>Trades</th><th>Challenges</th><th>Actions</th>
-        </tr>
-      </thead>
-      <tbody id="users-tbody"><tr class="empty"><td colspan="10">Loading…</td></tr></tbody>
-    </table>
+  <!-- USERS -->
+  <div class="page adm-view" id="view-users">
+    <div class="adm-tabs" id="adm-tabs">
+      <button class="btn btn-ghost btn-sm" data-status="pending">Pending<span class="adm-count" id="c-pending">0</span></button>
+      <button class="btn btn-ghost btn-sm" data-status="approved">Approved<span class="adm-count" id="c-approved">0</span></button>
+      <button class="btn btn-ghost btn-sm" data-status="rejected">Rejected<span class="adm-count" id="c-rejected">0</span></button>
+      <button class="btn btn-ghost btn-sm" data-status="suspended">Suspended<span class="adm-count" id="c-suspended">0</span></button>
+      <button class="btn btn-ghost btn-sm" data-status="all">All<span class="adm-count" id="c-all">0</span></button>
+    </div>
+    <div class="adm-toolbar">
+      <input type="search" id="adm-search" placeholder="Search username or email" autocomplete="off">
+    </div>
+    <div class="adm-bulk" id="adm-bulk">
+      <span id="adm-bulk-n">0 selected</span>
+      <button class="btn btn-danger btn-sm" id="adm-bulk-btn">Reject all selected</button>
+      <button class="btn btn-ghost btn-sm" id="adm-bulk-clear">Clear</button>
+    </div>
+    <div class="card" style="padding:0">
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th><input type="checkbox" id="adm-sel-all" title="Select all pending in view"></th>
+            <th class="sortable" data-sort="id">ID</th>
+            <th class="sortable" data-sort="username">Username</th>
+            <th class="sortable" data-sort="email">Email</th>
+            <th class="sortable" data-sort="status">Status</th>
+            <th class="sortable" data-sort="email_verified">Verified</th>
+            <th class="sortable" data-sort="created_at">Created</th>
+            <th class="sortable" data-sort="last_login_at">Last login</th>
+            <th class="sortable" data-sort="trade_count">Trades</th>
+            <th class="sortable" data-sort="challenge_count">Challenges</th>
+            <th>Actions</th>
+          </tr></thead>
+          <tbody id="users-tbody"><tr><td colspan="11" class="adm-empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- AUDIT -->
+  <div class="page adm-view" id="view-audit">
+    <div class="card" style="padding:0">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>When</th><th>Admin</th><th>Action</th><th>User</th><th>Detail</th></tr></thead>
+          <tbody id="audit-tbody"><tr><td colspan="5" class="adm-empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</main>
+</div>
+
+<div class="modal-overlay" id="cf-overlay">
+  <div class="modal adm-modal" style="width:440px">
+    <h3 id="cf-title">Confirm</h3>
+    <p id="cf-msg" style="margin-bottom:12px;color:var(--text2)"></p>
+    <div id="cf-reason-wrap" style="display:none"><textarea id="cf-reason" placeholder="Optional reason (kept in the audit log only)" maxlength="240"></textarea></div>
+    <div class="form-actions">
+      <button class="btn btn-ghost" id="cf-cancel">Cancel</button>
+      <button class="btn btn-danger" id="cf-ok">Confirm</button>
+    </div>
   </div>
 </div>
 
 <script>
 const CURRENT_USER_ID = <?= (int) uid() ?>;
-let currentStatus = 'pending';
+const VIEW_TITLES = { dashboard: 'Dashboard', users: 'Users', audit: 'Audit Log' };
+let allUsers = [], counts = {}, statusFilter = 'pending', sortKey = 'created_at', sortDir = 'desc', selected = new Set();
 
 async function adminApi(action, method = 'GET', data = null) {
     const opts = { method, headers: { 'Content-Type': 'application/json' } };
@@ -99,99 +199,218 @@ async function adminApi(action, method = 'GET', data = null) {
     const res = await fetch('includes/api.php?action=' + action, opts);
     return res.json();
 }
+function escapeHtml(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; }
+function fmt(t) { return t ? escapeHtml(String(t).slice(0, 16)) : '—'; }
 
-function escapeHtml(s) {
-    const d = document.createElement('div');
-    d.textContent = s ?? '';
-    return d.innerHTML;
-}
-
-async function loadUsers(status) {
-    currentStatus = status;
-    document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.status === status));
-    const r = await adminApi('get_admin_users&status=' + encodeURIComponent(status));
-    if (r.error) { alert(r.error); return; }
-    renderCounts(r.counts);
-    renderTable(r.users);
+function toggleSidebarCollapse() {
+    const c = document.body.classList.toggle('sidebar-collapsed');
+    localStorage.setItem('fc_sidebar_collapsed', c ? '1' : '0');
+    const b = document.getElementById('sidebar-collapse-btn');
+    if (b) b.title = c ? 'Expand sidebar' : 'Collapse sidebar';
 }
 
-function renderCounts(counts) {
-    document.getElementById('count-pending').textContent = counts.pending ?? 0;
-    document.getElementById('count-approved').textContent = counts.approved ?? 0;
-    document.getElementById('count-rejected').textContent = counts.rejected ?? 0;
-    document.getElementById('count-suspended').textContent = counts.suspended ?? 0;
+// ── Confirm dialog (Reject / Suspend / Approve / Resend / Bulk) ──
+function adminConfirm({ title, message, okLabel = 'Confirm', danger = true, reason = false }) {
+    return new Promise(resolve => {
+        const ov = document.getElementById('cf-overlay'), ok = document.getElementById('cf-ok'), no = document.getElementById('cf-cancel');
+        document.getElementById('cf-title').textContent = title;
+        document.getElementById('cf-msg').textContent = message;
+        document.getElementById('cf-reason-wrap').style.display = reason ? '' : 'none';
+        document.getElementById('cf-reason').value = '';
+        ok.textContent = okLabel;
+        ok.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
+        ov.classList.add('open');
+        const done = v => { ov.classList.remove('open'); ok.onclick = no.onclick = ov.onclick = null; resolve(v); };
+        ok.onclick = () => done({ reason: document.getElementById('cf-reason').value.trim() });
+        no.onclick = () => done(null);
+        ov.onclick = e => { if (e.target === ov) done(null); };
+    });
 }
 
-// Actions offered per row are a function of status only (plus self-protection for
-// reject/suspend) — mirrors AdminController's own server-side rules exactly, but this
-// is UX convenience only, never the real gate: every button's own click handler still
-// hits a server action that re-checks ownership/self-protection independently.
-function renderTable(users) {
-    const tbody = document.getElementById('users-tbody');
-    if (!users.length) { tbody.innerHTML = '<tr class="empty"><td colspan="10">No users in this view.</td></tr>'; return; }
-    tbody.innerHTML = users.map(u => {
-        const isSelf = u.id === CURRENT_USER_ID;
-        const actions = [];
-        if (u.status === 'pending') {
-            actions.push(`<button class="approve" onclick="approveUser(${u.id})">Approve</button>`);
-            if (!isSelf) actions.push(`<button class="reject" onclick="rejectUser(${u.id})">Reject</button>`);
-        }
-        if (u.status === 'approved' && !isSelf) {
-            actions.push(`<button class="suspend" onclick="suspendUser(${u.id})">Suspend</button>`);
-            if (!u.email_verified && u.email) actions.push(`<button class="approve" onclick="resendActivation(${u.id})">Resend activation email</button>`);
-        }
-        if (u.status === 'rejected' || u.status === 'suspended') {
-            actions.push(`<button class="reactivate" onclick="reactivateUser(${u.id})">Reactivate</button>`);
-        }
-        return `<tr>
-            <td>${u.id}</td>
-            <td>${escapeHtml(u.username)}${u.is_admin ? ' <span class="tag-admin">admin</span>' : ''}${isSelf ? ' <span class="tag-you">you</span>' : ''}</td>
-            <td>${escapeHtml(u.email || '—')}</td>
-            <td><span class="status-${u.status}">${escapeHtml(u.status)}</span></td>
-            <td>${u.email_verified ? 'Yes' : 'No'}</td>
-            <td>${escapeHtml(u.created_at || '—')}</td>
-            <td>${escapeHtml(u.last_login_at || '—')}</td>
-            <td>${u.trade_count}</td>
-            <td>${u.challenge_count}</td>
-            <td class="actions">${actions.join('')}</td>
-        </tr>`;
-    }).join('');
+// ── Views ──
+function showView(v) {
+    if (!VIEW_TITLES[v]) v = 'dashboard';
+    document.querySelectorAll('.adm-view').forEach(e => e.classList.toggle('active', e.id === 'view-' + v));
+    document.querySelectorAll('.nav a[data-view]').forEach(a => a.classList.toggle('active', a.dataset.view === v));
+    document.getElementById('adm-title').textContent = VIEW_TITLES[v];
+    document.getElementById('adm-sidebar').classList.remove('open');
+    if (v === 'dashboard') loadOverview();
+    if (v === 'users') loadUsers();
+    if (v === 'audit') loadAudit();
+}
+function currentView() { return (location.hash.replace('#', '').split(':')[0]) || 'dashboard'; }
+function refreshAll() { showView(currentView()); }
+window.addEventListener('hashchange', () => showView(currentView()));
+
+function setPendingBadge(n) {
+    const b = document.getElementById('nav-pending-badge');
+    b.textContent = n; b.style.display = n > 0 ? 'inline-block' : 'none';
 }
 
-async function approveUser(id) {
-    if (!confirm('Approve this user? They will receive an activation email.')) return;
-    const r = await adminApi('admin_approve_user', 'POST', { id });
-    if (r.error) { alert(r.error); return; }
-    if (r.email_sent === false) alert('User approved, but the activation email failed to send — check the server log.');
-    loadUsers(currentStatus);
+// ── Dashboard ──
+function actionButtons(u) {
+    const self = u.id === CURRENT_USER_ID, a = [];
+    if (u.status === 'pending') {
+        a.push(`<button class="btn btn-success btn-sm" onclick="doApprove(${u.id})">Approve</button>`);
+        if (!self) a.push(`<button class="btn btn-danger btn-sm" onclick="doReject(${u.id})">Reject</button>`);
+    }
+    if (u.status === 'approved' && !self) {
+        a.push(`<button class="btn btn-danger btn-sm" onclick="doSuspend(${u.id})">Suspend</button>`);
+        if (!u.email_verified && u.email) a.push(`<button class="btn btn-primary btn-sm" onclick="doResend(${u.id})">Resend activation email</button>`);
+    }
+    if (u.status === 'rejected' || u.status === 'suspended') a.push(`<button class="btn btn-primary btn-sm" onclick="doReactivate(${u.id})">Reactivate</button>`);
+    return a.join('');
 }
-async function resendActivation(id) {
-    if (!confirm('Send a new activation email to this user?')) return;
-    const r = await adminApi('admin_resend_activation', 'POST', { id });
-    if (r.error) { alert(r.error); return; }
-    alert('Activation email sent.');
-    loadUsers(currentStatus);
+function statusBadge(s) {
+    const cls = { approved: 'badge-win', pending: 'badge-be', rejected: 'badge-loss', suspended: 'adm-badge-suspended' }[s] || 'badge-be';
+    return `<span class="badge ${cls}">${escapeHtml(s)}</span>`;
 }
-async function rejectUser(id) {
-    const reason = prompt('Optional reason (recorded in the audit log only):') || '';
-    const r = await adminApi('admin_reject_user', 'POST', { id, reason });
+async function loadOverview() {
+    const r = await adminApi('get_admin_overview');
     if (r.error) { alert(r.error); return; }
-    loadUsers(currentStatus);
+    const c = r.counts;
+    const set = (id, v) => document.getElementById(id).textContent = v;
+    set('k-total', r.total); set('k-pending', c.pending); set('k-approved', c.approved); set('k-rejected', c.rejected);
+    set('k-suspended', c.suspended); set('k-signups', r.signups_7d); set('k-active', r.active_7d);
+    setPendingBadge(c.pending);
+    document.getElementById('recent-signups').innerHTML = r.recent_signups.length ? r.recent_signups.map(u =>
+        `<li><div><strong>${escapeHtml(u.username)}</strong> ${statusBadge(u.status)}<div class="adm-sub">${escapeHtml(u.email || '—')} · ${fmt(u.created_at)}</div></div><div class="adm-act">${u.status === 'pending' ? actionButtons(u) : ''}</div></li>`
+    ).join('') : '<li class="adm-empty">No users yet.</li>';
+    document.getElementById('recent-audit').innerHTML = auditList(r.recent_audit);
 }
-async function suspendUser(id) {
-    if (!confirm('Suspend this user? Their session will be ended on their next request.')) return;
-    const r = await adminApi('admin_suspend_user', 'POST', { id });
-    if (r.error) { alert(r.error); return; }
-    loadUsers(currentStatus);
-}
-async function reactivateUser(id) {
-    const r = await adminApi('admin_reactivate_user', 'POST', { id });
-    if (r.error) { alert(r.error); return; }
-    loadUsers(currentStatus);
+function auditList(rows) {
+    return rows.length ? rows.map(a =>
+        `<li><div><strong>${escapeHtml(a.action.replace(/_/g, ' '))}</strong> → ${escapeHtml(a.target_username || '?')}<div class="adm-sub">by ${escapeHtml(a.admin_username || '?')} · ${fmt(a.created_at)}${a.detail ? ' · ' + escapeHtml(a.detail) : ''}</div></div></li>`
+    ).join('') : '<li class="adm-empty">No admin actions yet.</li>';
 }
 
-document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => loadUsers(b.dataset.status)));
-loadUsers('pending');
+// ── Users ──
+async function loadUsers() {
+    const r = await adminApi('get_admin_users&status=all');
+    if (r.error) { alert(r.error); return; }
+    allUsers = r.users; counts = r.counts;
+    ['pending', 'approved', 'rejected', 'suspended'].forEach(s => document.getElementById('c-' + s).textContent = counts[s] ?? 0);
+    document.getElementById('c-all').textContent = allUsers.length;
+    setPendingBadge(counts.pending ?? 0);
+    const live = new Set(allUsers.filter(u => u.status === 'pending').map(u => u.id));
+    selected = new Set([...selected].filter(id => live.has(id)));
+    renderUsers();
+}
+function visibleUsers() {
+    const q = document.getElementById('adm-search').value.trim().toLowerCase();
+    let rows = allUsers.filter(u => (statusFilter === 'all' || u.status === statusFilter) &&
+        (!q || (u.username || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q)));
+    const dir = sortDir === 'asc' ? 1 : -1;
+    rows.sort((a, b) => {
+        let x = a[sortKey], y = b[sortKey];
+        if (x == null && y == null) return 0;
+        if (x == null) return 1;
+        if (y == null) return -1;
+        if (typeof x === 'string') { x = x.toLowerCase(); y = String(y).toLowerCase(); }
+        return (x < y ? -1 : x > y ? 1 : 0) * dir;
+    });
+    return rows;
+}
+function selectable(u) { return u.status === 'pending' && !u.is_admin && u.id !== CURRENT_USER_ID; }
+function renderUsers() {
+    document.querySelectorAll('#adm-tabs button').forEach(b => b.classList.toggle('active', b.dataset.status === statusFilter));
+    document.querySelectorAll('th.sortable').forEach(th => {
+        th.classList.toggle('sorted', th.dataset.sort === sortKey);
+        th.classList.toggle('desc', th.dataset.sort === sortKey && sortDir === 'desc');
+    });
+    const rows = visibleUsers();
+    document.getElementById('users-tbody').innerHTML = rows.length ? rows.map(u => `<tr>
+        <td>${selectable(u) ? `<input type="checkbox" class="adm-sel" data-id="${u.id}" ${selected.has(u.id) ? 'checked' : ''}>` : ''}</td>
+        <td>${u.id}</td>
+        <td>${escapeHtml(u.username)}${u.is_admin ? ' <span class="adm-tag">admin</span>' : ''}${u.id === CURRENT_USER_ID ? ' <span class="adm-tag">you</span>' : ''}</td>
+        <td>${escapeHtml(u.email || '—')}</td>
+        <td>${statusBadge(u.status)}</td>
+        <td>${u.email_verified ? 'Yes' : 'No'}</td>
+        <td>${fmt(u.created_at)}</td><td>${fmt(u.last_login_at)}</td>
+        <td>${u.trade_count}</td><td>${u.challenge_count}</td>
+        <td><div class="adm-act">${actionButtons(u)}</div></td></tr>`).join('')
+        : '<tr><td colspan="11" class="adm-empty">No users match.</td></tr>';
+    const pick = rows.filter(selectable);
+    document.getElementById('adm-sel-all').checked = pick.length > 0 && pick.every(u => selected.has(u.id));
+    document.getElementById('adm-bulk').classList.toggle('show', selected.size > 0);
+    document.getElementById('adm-bulk-n').textContent = selected.size + ' selected';
+}
+
+// ── Actions ──
+async function run(action, id, okMsg) {
+    const r = await adminApi(action, 'POST', { id });
+    if (r.error) { alert(r.error); return false; }
+    if (r.email_sent === false) alert('Done, but the email failed to send. Check the server log.');
+    else if (okMsg) alert(okMsg);
+    refreshAll();
+    return true;
+}
+async function doApprove(id) {
+    if (await adminConfirm({ title: 'Approve user', message: 'They will receive an activation email.', okLabel: 'Approve', danger: false })) run('admin_approve_user', id);
+}
+async function doReject(id) {
+    const c = await adminConfirm({ title: 'Reject user', message: 'This user will not be able to sign in.', okLabel: 'Reject', reason: true });
+    if (!c) return;
+    const r = await adminApi('admin_reject_user', 'POST', { id, reason: c.reason });
+    if (r.error) { alert(r.error); return; }
+    refreshAll();
+}
+async function doSuspend(id) {
+    if (await adminConfirm({ title: 'Suspend user', message: 'Their session ends immediately and they cannot sign in until reactivated.', okLabel: 'Suspend' })) run('admin_suspend_user', id);
+}
+async function doReactivate(id) { run('admin_reactivate_user', id); }
+async function doResend(id) {
+    if (await adminConfirm({ title: 'Resend activation email', message: 'Send a new activation email to this user?', okLabel: 'Send', danger: false })) run('admin_resend_activation', id, 'Activation email sent.');
+}
+async function doBulkReject() {
+    const ids = [...selected];
+    const c = await adminConfirm({ title: 'Reject ' + ids.length + ' users', message: 'Each selected pending user will be rejected and logged. No email is sent.', okLabel: 'Reject ' + ids.length, reason: true });
+    if (!c) return;
+    const r = await adminApi('admin_bulk_reject', 'POST', { ids, reason: c.reason });
+    if (r.error) { alert(r.error); return; }
+    selected.clear();
+    alert('Rejected ' + r.rejected + (r.skipped.length ? '. Skipped ' + r.skipped.length + ': ' + r.skipped.map(s => '#' + s.id + ' (' + s.reason + ')').join(', ') : '.'));
+    refreshAll();
+}
+
+// ── Audit ──
+async function loadAudit() {
+    const r = await adminApi('get_admin_audit');
+    if (r.error) { alert(r.error); return; }
+    document.getElementById('audit-tbody').innerHTML = r.audit.length ? r.audit.map(a =>
+        `<tr><td>${fmt(a.created_at)}</td><td>${escapeHtml(a.admin_username || '?')}</td><td>${escapeHtml(a.action.replace(/_/g, ' '))}</td><td>${escapeHtml(a.target_username || '?')}</td><td>${escapeHtml(a.detail || '')}</td></tr>`
+    ).join('') : '<tr><td colspan="5" class="adm-empty">No admin actions yet.</td></tr>';
+}
+
+// ── Wiring ──
+document.getElementById('adm-tabs').addEventListener('click', e => {
+    const b = e.target.closest('button[data-status]'); if (!b) return;
+    statusFilter = b.dataset.status; renderUsers();
+});
+document.querySelector('#view-users thead').addEventListener('click', e => {
+    const th = e.target.closest('th.sortable'); if (!th) return;
+    sortDir = (sortKey === th.dataset.sort && sortDir === 'asc') ? 'desc' : 'asc';
+    sortKey = th.dataset.sort; renderUsers();
+});
+document.getElementById('adm-search').addEventListener('input', renderUsers);
+document.getElementById('users-tbody').addEventListener('change', e => {
+    if (!e.target.classList.contains('adm-sel')) return;
+    const id = parseInt(e.target.dataset.id, 10);
+    e.target.checked ? selected.add(id) : selected.delete(id); renderUsers();
+});
+document.getElementById('adm-sel-all').addEventListener('change', e => {
+    visibleUsers().filter(selectable).forEach(u => e.target.checked ? selected.add(u.id) : selected.delete(u.id)); renderUsers();
+});
+document.getElementById('adm-bulk-btn').addEventListener('click', doBulkReject);
+document.getElementById('adm-bulk-clear').addEventListener('click', () => { selected.clear(); renderUsers(); });
+document.getElementById('hamburger-btn').addEventListener('click', () => document.getElementById('adm-sidebar').classList.toggle('open'));
+document.addEventListener('click', e => {
+    const sb = document.getElementById('adm-sidebar');
+    if (sb.classList.contains('open') && !sb.contains(e.target) && !e.target.closest('#hamburger-btn')) sb.classList.remove('open');
+});
+const cb = document.getElementById('sidebar-collapse-btn');
+if (cb && document.body.classList.contains('sidebar-collapsed')) cb.title = 'Expand sidebar';
+showView(currentView());
 </script>
 </body>
 </html>

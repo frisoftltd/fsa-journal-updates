@@ -53,7 +53,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
                 $_SESSION['user_id'] = $u['id'];
                 $_SESSION['username'] = $u['username'];
                 $db->prepare("UPDATE users SET last_login_at = NOW() WHERE id = ?")->execute([$u['id']]);
-                header('Location: index.php'); exit;
+                header('Location: ' . loginLandingPage($u)); exit;
             }
         } else { $error = 'Invalid username or password'; }
     }

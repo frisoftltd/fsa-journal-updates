@@ -1,13 +1,14 @@
 {
-    "current_version": "3.36.1",
+    "current_version": "3.37.0",
     "release_date": "2026-12-10",
     "changelog": [
-        "Login-page 'Resend verification email' now says so when an eligible account's email fails to send, instead of always claiming success; unknown, ineligible and throttled accounts still get the same generic reply.",
-        "Verification links now expire 24 hours after they were sent (verify.php), as the emails always claimed. Every resend mints a fresh token and timestamp.",
-        "Super admin dashboard: new 'Resend activation email' button for approved, unverified users, with an audit log entry and the same 5-minute throttle.",
-        "Each successful mail send logs one line, 'SMTP sent: action=<name> domain=<domain>', with no address or secrets."
+        "Super admin dashboard redesigned on the main app's own look: dark navy sidebar, topbar, stat cards, hash views for Dashboard, Users and Audit Log, a pending badge on Users, and a phone-width layout.",
+        "Dashboard overview: total, pending, approved, rejected, suspended, signups in the last 7 days and users active in the last 7 days, the 10 newest signups with quick Approve/Reject, and the 10 latest audit entries.",
+        "Users table: search, sortable columns, coloured status badges, a confirm dialog before every Approve/Reject/Suspend/Resend, and a 'Reject all selected' bulk action for pending users (one audit row per user, no email sent).",
+        "Admins now land on admin.php after signing in; regular users still go to the app. Back to App, Profile and Logout are in the admin sidebar.",
+        "Fix: a brand-new account with no challenge no longer crashes the dashboard alerts call (AlertController::getAlerts() now returns an empty list)."
     ],
-    "release_notes": "No migration. Resend now writes the new token only after a successful send, so a failed send leaves the old link valid and the user can retry at once. Links sent before this release with a null verification_sent_at are not expired. Reactivate (rejected/suspended -> approved) still mints no token and sends no email; use the new resend button afterwards. Tested via the new app/tests/activation_resend_guard.php (31/31) plus the three earlier suites (46/46); the real SMTP send, admin page and database were not reachable from the build environment.",
+    "release_notes": "No migration. New actions: get_admin_overview, get_admin_audit, admin_bulk_reject, all behind AdminController's constructor requireAdmin(). Bulk reject skips (and reports) anything that is not a pending, non-admin, non-self user. Because Update Now has proved unreliable, verify on the server that admin.php, login.php, includes/helpers.php, includes/router.php, includes/controllers/AdminController.php and includes/controllers/AlertController.php match the repo. Separate manual task on the server: includes/config.php defines MAIL_FROM and MAIL_PASSWORD twice. Tested via the new app/tests/admin_dashboard_guard.php (22/22) plus the four earlier suites (77/77) and a throwaway headless-browser pass over stubbed data at 1280px and 390px; not tested against the real database, the real SMTP send or a real signed-in session.",
     "files": [
         {"path": "includes/auth.php", "critical": false},
         {"path": "includes/helpers.php", "critical": false},
@@ -15,6 +16,7 @@
         {"path": "includes/router.php", "critical": false},
         {"path": "includes/controllers/AdminController.php", "critical": false},
         {"path": "includes/controllers/ProfileController.php", "critical": false},
+        {"path": "includes/controllers/AlertController.php", "critical": false},
         {"path": "register.php", "critical": false},
         {"path": "login.php", "critical": false},
         {"path": "forgot-password.php", "critical": false},
@@ -26,7 +28,8 @@
         {"path": "migrations/2026_12_02_0003_add_admin_approval_system.sql", "critical": false},
         {"path": "tests/admin_approval_guard.php", "critical": false},
         {"path": "verify.php", "critical": false},
-        {"path": "tests/activation_resend_guard.php", "critical": false}
+        {"path": "tests/activation_resend_guard.php", "critical": false},
+        {"path": "tests/admin_dashboard_guard.php", "critical": false}
     ],
     "db_migrations": []
 }

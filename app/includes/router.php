@@ -130,6 +130,9 @@ $routes = [
     'admin_suspend_user'     => ['AdminController', 'suspend'],
     'admin_reactivate_user'  => ['AdminController', 'reactivate'],
     'admin_resend_activation' => ['AdminController', 'resendActivation'],
+    'get_admin_overview'     => ['AdminController', 'getOverview'],
+    'get_admin_audit'        => ['AdminController', 'getAudit'],
+    'admin_bulk_reject'      => ['AdminController', 'bulkReject'],
 ];
 
 if (!isset($routes[$action])) {

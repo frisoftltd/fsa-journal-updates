@@ -133,6 +133,10 @@ $routes = [
     'get_admin_overview'     => ['AdminController', 'getOverview'],
     'get_admin_audit'        => ['AdminController', 'getAudit'],
     'admin_bulk_reject'      => ['AdminController', 'bulkReject'],
+    'admin_delete_user'      => ['AdminController', 'deleteUser'],
+    'admin_bulk_delete'      => ['AdminController', 'bulkDelete'],
+    'admin_impersonate_start' => ['AdminController', 'impersonate'],
+    'get_admin_me'           => ['AdminController', 'getMe'],
 ];
 
 if (!isset($routes[$action])) {

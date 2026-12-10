@@ -109,6 +109,56 @@ function loginLandingPage(array $user): string {
     return (int) ($user['is_admin'] ?? 0) === 1 ? 'admin.php' : 'index.php';
 }
 
+const IMPERSONATION_TTL = 1800;
+
+/** The only API actions allowed while viewing as another user: each traced to be free of database writes. */
+const IMPERSONATION_READ_ACTIONS = [
+    'get_user', 'get_challenges', 'get_active_challenge', 'get_ladder_tiers', 'get_trades', 'get_stats', 'get_alerts',
+    'calculate_risk', 'size_preview', 'auto_risk_preview', 'get_risk_status', 'custom_risk_preview', 'get_pairs',
+    'get_strategy_trades', 'get_strategy_stats', 'get_reviews', 'get_review_periods', 'get_strategies', 'get_leaderboard',
+    'get_report_card_history', 'get_report_card_mantras', 'get_ai_reviews', 'get_ai_review', 'get_symbols', 'get_candles',
+    'get_backtest_sessions', 'get_backtest_session', 'get_backtest_results', 'get_backtest_symbol_range', 'get_backtest_candles',
+    'get_backtest_drawings', 'get_drawing_defaults', 'get_gate1_settings',
+];
+
+/** Null when this session is a normal one; otherwise who is behind it and how long is left (30 minutes in all). */
+function impersonationState(array $session, ?int $now = null): ?array {
+    $admin = (int) ($session['impersonator_admin_id'] ?? 0);
+    if ($admin < 1) return null;
+    $left = IMPERSONATION_TTL - (($now ?? time()) - (int) ($session['impersonation_started_at'] ?? 0));
+    return ['admin_id' => $admin, 'remaining' => max(0, $left), 'expired' => $left <= 0];
+}
+
+/** Why an API action must be refused while viewing as another user, or null. Deny by default. */
+function impersonationApiBlock(?array $state, string $action): ?string {
+    if ($state === null || in_array($action, IMPERSONATION_READ_ACTIONS, true)) return null;
+    return 'Read-only view: this action is not available while viewing as another user. Return to admin first.';
+}
+
+function auditLogWrite($db, int $adminId, int $targetId, string $action, ?string $detail): void {
+    $db->prepare("INSERT INTO admin_audit_log (admin_user_id, target_user_id, action, detail) VALUES (?,?,?,?)")
+        ->execute([$adminId, $targetId, $action, $detail]);
+}
+
+/** Ends a viewing session: audit row, then the admin's own session back ($restore) or nothing (logout). Returns the admin id. */
+function impersonationEnd(string $reason, bool $restore = true): ?int {
+    $st = impersonationState($_SESSION);
+    if (!$st) return null;
+    $db = getDB();
+    $q = $db->prepare("SELECT username FROM users WHERE id = ? AND is_admin = 1");
+    $q->execute([$st['admin_id']]);
+    $name = $q->fetchColumn();
+    try { auditLogWrite($db, $st['admin_id'], (int) ($_SESSION['user_id'] ?? 0), 'impersonate_end', $reason); }
+    catch (Throwable $e) { error_log('Impersonation end audit failed: ' . $e->getMessage()); }
+    if (!$restore) return $st['admin_id'];
+    if ($name === false) { session_destroy(); return null; }
+    session_regenerate_id(true);
+    $_SESSION['user_id'] = $st['admin_id'];
+    $_SESSION['username'] = $name;
+    unset($_SESSION['impersonator_admin_id'], $_SESSION['impersonation_started_at']);
+    return $st['admin_id'];
+}
+
 /**
  * Sanitize numeric input — always returns float
  */

@@ -4,6 +4,8 @@ require_once 'includes/helpers.php';
 require_once 'includes/emotion_states.php';
 require_once 'includes/journal_taxonomy.php';
 requireLogin();
+$__imp = impersonationState($_SESSION);
+if ($__imp && $__imp['expired']) { impersonationEnd('expired'); header('Location: admin.php'); exit; }
 // v3.36.0 — same immediate-suspension check as api.php. Without this, a just-suspended
 // user's already-open tab would still render the shell (every API call it then makes
 // gets 403'd there instead, but the shell itself would look broken rather than sending
@@ -67,6 +69,25 @@ if (is_file($__versionFile)) {
 // own width/margin transitions would otherwise animate that flash on every page load).
 if (localStorage.getItem('fc_sidebar_collapsed') === '1') document.body.classList.add('sidebar-collapsed');
 </script>
+<?php if ($__imp): ?>
+<style>
+.imp-banner{position:fixed;top:0;left:0;right:0;height:38px;z-index:1000;display:flex;align-items:center;justify-content:center;gap:12px;padding:0 12px;background:var(--orange,#F59E0B);color:#0B1D3A;font-size:13px;font-weight:600}
+.imp-banner button{background:#0B1D3A;color:#fff;border:none;border-radius:6px;padding:4px 12px;font-size:12px;font-weight:600;cursor:pointer}
+body.imp-active .app{padding-top:38px}
+body.imp-active .sidebar{top:38px;height:calc(100vh - 38px)}
+</style>
+<div class="imp-banner" role="status">
+  <span>Viewing as <?= htmlspecialchars($u['username'] ?? '') ?> (read-only). <?= (int) ceil($__imp['remaining'] / 60) ?> min left.</span>
+  <button type="button" onclick="returnToAdmin()">Return to admin</button>
+</div>
+<script>
+document.body.classList.add('imp-active');
+function returnToAdmin(){
+  fetch('impersonate.php',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+    .then(r=>r.json()).then(d=>{location.href=d.redirect||'admin.php';}).catch(()=>{location.href='admin.php';});
+}
+</script>
+<?php endif; ?>
 <div class="app">
 
 <!-- ══ SIDEBAR ══ -->

@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-10 (v3.38.0 — admin-only Updates panel, safer updater with logs, hash checks and rollback)
+**Last Updated:** 2026-12-10 (v3.39.0 — safe user delete, read-only View as user, admin sidebar cleanup)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.38.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.39.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -1078,6 +1078,12 @@ boundaries. **Could not test the real SMTP send or anything against a real MySQL
 live check (a reset email to a real inbox, then the full flow) is the real verification this
 needs. `php -l` clean on every changed/new file.
 
+### Safe delete and View as user (v3.39.0)
+
+Admin pages no longer link into the trader app (no Back to App; Profile is an admin-side read-only page). **Delete** works only for `pending`/`rejected`, non-admin, non-self users, and only when they own no data: inside a transaction `AdminController::deleteOne()` finds every table with a `user_id` column or a foreign key to `users.id` from `information_schema` (excluding `users` and `admin_audit_log`), counts rows, and refuses with the table names if any exist; it also refuses until migration `2026_12_11_0001` has dropped `fk_aal_target` (the cascade that would erase audit rows about a deleted user) and added `admin_audit_log.target_username/target_email`. Each deletion writes one `delete_user` row with that snapshot, then removes `media/uploads/<id>/`. Bulk delete (Rejected tab) reports skipped users with the reason. Tables that reference a user without a `user_id` column or a real foreign key cannot be discovered.
+
+**View as** (approved, non-admin users only): `admin_impersonate_start` writes `impersonate_start`, then sets `impersonator_admin_id`, `impersonation_started_at` and `user_id` in the session. It never touches `last_login_at`. `api.php` enforces read-only on the server: while viewing as, only the actions in `IMPERSONATION_READ_ACTIONS` (helpers.php; each traced to contain no database write) are allowed, everything else is refused, including three `get_` routes that write (`get_report_card`, `get_review`, `get_report_card_templates`). 30-minute cap, ended on expiry (api.php/index.php), by `impersonate.php` (Return to admin banner in index.php) or by logout (`impersonate_end` rows). Admin pages return 403 while viewing as, because the session user is not an admin.
+
 ### Updates panel and updater rewrite (v3.38.0)
 
 The updater is admin-only: `updater.php` calls `requireLogin()` then `requireAdmin()` before anything else, changing actions (`apply`, `rollback`, `run_migrations`) accept POST with a JSON content type only, and the sidebar "Check Update" link is shown to admins only and opens `admin.php#updates`. All logic is in `includes/updater_core.php`. Before v3.38.0 any logged-in user could open `updater.php` and run Update Now, and the link was in every user's sidebar.
@@ -1529,7 +1535,7 @@ File uploads go through `fetch()` directly with `FormData`.
 | Reviews | `get_reviews`, `save_review` (legacy); `ReviewEngineController` for the generated insights feed |
 | Report Card | `get_report_card`, `save_report_card`, `get_report_card_history`, block/template/mantra/ticker CRUD, `run_ai_review`, `run_weekly_ai_review`, `get_ai_reviews`, `acknowledge_ai_finding` |
 | Backtesting | `get_backtest_session`, `get_backtest_results` (metrics/trade-list for the Results page), `get_backtest_candles`, `backtest_advance`, `backtest_rewind`, `backtest_place_order`, `backtest_cancel_order`, `backtest_close_position`, drawing CRUD via `BacktestDrawingController`, `get_gate1_settings`/`save_gate1_settings` via `Gate1SettingsController` |
-| Admin (v3.36.0) | `get_admin_users`, `admin_approve_user`, `admin_reject_user`, `admin_suspend_user`, `admin_reactivate_user`, `admin_resend_activation` (v3.36.1), `get_admin_overview`, `get_admin_audit`, `admin_bulk_reject` (v3.37.0) — all via `AdminController`, gated by `requireAdmin()` in its constructor |
+| Admin (v3.36.0) | `get_admin_users`, `admin_approve_user`, `admin_reject_user`, `admin_suspend_user`, `admin_reactivate_user`, `admin_resend_activation` (v3.36.1), `get_admin_overview`, `get_admin_audit`, `admin_bulk_reject` (v3.37.0), `admin_delete_user`, `admin_bulk_delete`, `admin_impersonate_start`, `get_admin_me` (v3.39.0) — all via `AdminController`, gated by `requireAdmin()` in its constructor |
 
 Full per-action method/controller/description table is in the archive if you need it —
 this condensed version is enough to know which controller owns a given feature.
@@ -1756,7 +1762,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.38.0
+Current Version: v3.39.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

@@ -257,6 +257,154 @@ class AdminController {
         return null;
     }
 
+    /** The signed-in admin's own details, for the admin Profile page (read-only). */
+    public function getMe() {
+        $q = $this->db->prepare("SELECT username, display_name, email, created_at, last_login_at FROM users WHERE id = ?");
+        $q->execute([$this->uid]);
+        jsonResponse(['me' => $q->fetch() ?: null]);
+    }
+
+    /** Switches the session to an approved, non-admin user. The api.php guard then makes it read-only for 30 minutes. */
+    public function impersonate() {
+        $targetId = validId($this->bodyId());
+        if (!$targetId) jsonError('Invalid user id.');
+        $q = $this->db->prepare("SELECT id, username, status, is_admin FROM users WHERE id = ?");
+        $q->execute([$targetId]);
+        $row = $q->fetch() ?: null;
+        $why = self::impersonateBlockReason($row, $this->uid);
+        if ($why !== null) jsonError($why);
+        auditLogWrite($this->db, $this->uid, $targetId, 'impersonate_start', null);
+        session_regenerate_id(true);
+        $_SESSION['impersonator_admin_id'] = $this->uid;
+        $_SESSION['impersonation_started_at'] = time();
+        $_SESSION['user_id'] = $targetId;
+        $_SESSION['username'] = $row['username'];
+        jsonResponse(['success' => true, 'redirect' => 'index.php']);
+    }
+
+    public static function impersonateBlockReason(?array $row, int $actingUserId): ?string {
+        if (!$row) return 'User not found.';
+        if ((int) $row['id'] === $actingUserId) return 'You cannot view as yourself.';
+        if ((int) ($row['is_admin'] ?? 0) === 1) return 'You cannot view as another admin.';
+        if (($row['status'] ?? '') !== 'approved') return 'Only approved users can be viewed.';
+        return null;
+    }
+
+    /** Deletes one pending or rejected user that owns no data at all. */
+    public function deleteUser() {
+        $id = validId($this->bodyId());
+        if (!$id) jsonError('Invalid user id.');
+        $r = $this->deleteOne($id);
+        if (!$r['ok']) jsonError($r['reason']);
+        jsonResponse(['success' => true]);
+    }
+
+    /** Safe bulk delete: ineligible users are skipped and reported with the reason. */
+    public function bulkDelete() {
+        $d = jsonInput();
+        $ids = array_values(array_unique(array_filter(array_map('validId', (array) ($d['ids'] ?? [])))));
+        if (!$ids) jsonError('No users selected.');
+        if (count($ids) > 100) jsonError('Select at most 100 users at a time.');
+        $deleted = 0; $skipped = [];
+        foreach ($ids as $id) {
+            $r = $this->deleteOne($id);
+            if ($r['ok']) $deleted++; else $skipped[] = ['id' => $id, 'reason' => $r['reason']];
+        }
+        jsonResponse(['success' => true, 'deleted' => $deleted, 'skipped' => $skipped]);
+    }
+
+    public static function deleteSkipReason(?array $row, int $actingUserId): ?string {
+        if (!$row) return 'not found';
+        if ((int) $row['id'] === $actingUserId) return 'your own account';
+        if ((int) ($row['is_admin'] ?? 0) === 1) return 'admin account';
+        if (!in_array($row['status'] ?? '', ['pending', 'rejected'], true)) return 'only pending or rejected users can be deleted';
+        return null;
+    }
+
+    /** $counts is table => rows for the tables that hold data for this user (zero rows omitted). */
+    public static function deleteBlockedReason(array $counts): ?string {
+        $counts = array_filter($counts, fn($n) => (int) $n > 0);
+        if (!$counts) return null;
+        $parts = [];
+        foreach ($counts as $t => $n) $parts[] = "$t ($n)";
+        return 'has data: ' . implode(', ', $parts);
+    }
+
+    /** What the delete_user audit row stores, since the user row will be gone: a username/email snapshot, never the password. */
+    public static function deleteAuditParams(int $adminId, array $user): array {
+        return [$adminId, (int) $user['id'], 'delete_user', 'status was ' . ($user['status'] ?? '?'), (string) $user['username'], $user['email'] ?? null];
+    }
+
+    private function deleteOne(int $id): array {
+        if (!$this->auditCascadeRemoved()) return ['ok' => false, 'reason' => 'run the pending database migration first (the audit log would lose its history)'];
+        $this->db->beginTransaction();
+        try {
+            $q = $this->db->prepare("SELECT id, username, email, status, is_admin FROM users WHERE id = ? FOR UPDATE");
+            $q->execute([$id]);
+            $row = $q->fetch() ?: null;
+            $why = self::deleteSkipReason($row, $this->uid);
+            if ($why === null) $why = self::deleteBlockedReason($this->userDataCounts($id));
+            if ($why !== null) { $this->db->rollBack(); return ['ok' => false, 'reason' => $why]; }
+            $this->db->prepare("DELETE FROM users WHERE id = ?")->execute([$id]);
+            $this->db->prepare("INSERT INTO admin_audit_log (admin_user_id, target_user_id, action, detail, target_username, target_email) VALUES (?,?,?,?,?,?)")
+                ->execute(self::deleteAuditParams($this->uid, $row));
+            $this->db->commit();
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) $this->db->rollBack();
+            error_log('Delete user failed: user_id=' . $id . ' ' . $e->getMessage());
+            return ['ok' => false, 'reason' => 'delete failed, nothing was changed'];
+        }
+        $this->removeUploads($id);
+        return ['ok' => true];
+    }
+
+    /** Every (table, column) that points at a user, found from the live schema: columns named user_id plus real foreign keys to users.id. */
+    private function userDataColumns(): array {
+        $rows = $this->db->query("SELECT c.TABLE_NAME AS t, c.COLUMN_NAME AS c FROM information_schema.COLUMNS c
+                JOIN information_schema.TABLES x ON x.TABLE_SCHEMA = c.TABLE_SCHEMA AND x.TABLE_NAME = c.TABLE_NAME AND x.TABLE_TYPE = 'BASE TABLE'
+                WHERE c.TABLE_SCHEMA = DATABASE() AND c.COLUMN_NAME = 'user_id'
+            UNION
+            SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE
+                WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME = 'users' AND REFERENCED_COLUMN_NAME = 'id'")->fetchAll();
+        $out = [];
+        foreach ($rows as $r) {
+            if (in_array($r['t'], ['users', 'admin_audit_log'], true) || !preg_match('/^\w+$/', $r['t']) || !preg_match('/^\w+$/', $r['c'])) continue;
+            $out[$r['t'] . '.' . $r['c']] = [$r['t'], $r['c']];
+        }
+        return array_values($out);
+    }
+
+    private function userDataCounts(int $id): array {
+        $counts = [];
+        foreach ($this->userDataColumns() as [$t, $c]) {
+            $q = $this->db->prepare("SELECT COUNT(*) FROM `$t` WHERE `$c` = ?");
+            $q->execute([$id]);
+            $n = (int) $q->fetchColumn();
+            if ($n > 0) $counts[$t] = ($counts[$t] ?? 0) + $n;
+        }
+        return $counts;
+    }
+
+    /** True once migration 2026_12_11_0001 ran: the cascade is gone and the snapshot columns exist. */
+    private function auditCascadeRemoved(): bool {
+        $fk = (int) $this->db->query("SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'admin_audit_log' AND CONSTRAINT_NAME = 'fk_aal_target'")->fetchColumn();
+        return $fk === 0 && $this->auditHasSnapshot();
+    }
+
+    private function auditHasSnapshot(): bool {
+        return (int) $this->db->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'admin_audit_log' AND COLUMN_NAME = 'target_username'")->fetchColumn() > 0;
+    }
+
+    /** Removes media/uploads/<id>/ (the id is cast to int, so no path can escape); symlinks are unlinked, never followed. */
+    private function removeUploads(int $id): void {
+        $dir = dirname(__DIR__, 2) . '/media/uploads/' . basename((string) $id);
+        if (is_link($dir)) { @unlink($dir); return; }
+        if (!is_dir($dir)) return;
+        $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
+        foreach ($it as $f) { ($f->isDir() && !$f->isLink()) ? @rmdir($f->getPathname()) : @unlink($f->getPathname()); }
+        @rmdir($dir);
+    }
+
     private function statusCounts(): array {
         $counts = array_fill_keys(self::STATUSES, 0);
         foreach ($this->db->query("SELECT status, COUNT(*) AS n FROM users GROUP BY status")->fetchAll() as $r) {
@@ -267,7 +415,8 @@ class AdminController {
 
     private function auditRows(int $limit): array {
         $limit = max(1, min(500, $limit));
-        return $this->db->query("SELECT a.id, a.action, a.detail, a.created_at, au.username AS admin_username, tu.username AS target_username
+        $snap = $this->auditHasSnapshot() ? 'a.target_username AS target_snapshot, a.target_email AS target_snapshot_email' : 'NULL AS target_snapshot, NULL AS target_snapshot_email';
+        return $this->db->query("SELECT a.id, a.action, a.detail, a.created_at, au.username AS admin_username, tu.username AS target_username, {$snap}
             FROM admin_audit_log a
             LEFT JOIN users au ON au.id = a.admin_user_id
             LEFT JOIN users tu ON tu.id = a.target_user_id

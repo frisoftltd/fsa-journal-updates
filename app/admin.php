@@ -1,6 +1,6 @@
 <?php
 /**
- * FundedControl — Super Admin Dashboard (v3.38.0)
+ * FundedControl — Super Admin Dashboard (v3.39.0)
  * Standalone page on the main app's own sidebar/topbar/cards (css/style.css + brand.css).
  * requireAdmin() gates the page and, again, every API action it calls (AdminController).
  */
@@ -74,8 +74,7 @@ body.sidebar-collapsed .adm-nav-badge{display:none!important}
     <a href="#updates" data-view="updates"><span class="icon">🔄</span><span class="nav-label">Updates</span></a>
     <a href="#audit" data-view="audit"><span class="icon">📜</span><span class="nav-label">Audit Log</span></a>
     <div class="nav-section">Account</div>
-    <a href="index.php"><span class="icon">↩️</span><span class="nav-label">Back to App</span></a>
-    <a href="index.php#profile"><span class="icon">👤</span><span class="nav-label">Profile</span></a>
+    <a href="#profile" data-view="profile"><span class="icon">👤</span><span class="nav-label">Profile</span></a>
     <a href="logout.php"><span class="icon">🚪</span><span class="nav-label">Logout</span></a>
   </nav>
   <div class="sidebar-bottom">
@@ -139,6 +138,7 @@ body.sidebar-collapsed .adm-nav-badge{display:none!important}
     <div class="adm-bulk" id="adm-bulk">
       <span id="adm-bulk-n">0 selected</span>
       <button class="btn btn-danger btn-sm" id="adm-bulk-btn">Reject all selected</button>
+      <button class="btn btn-danger btn-sm" id="adm-bulk-del" style="display:none">Delete selected</button>
       <button class="btn btn-ghost btn-sm" id="adm-bulk-clear">Clear</button>
     </div>
     <div class="card" style="padding:0">
@@ -198,6 +198,14 @@ body.sidebar-collapsed .adm-nav-badge{display:none!important}
     </div>
   </div>
 
+  <!-- PROFILE -->
+  <div class="page adm-view" id="view-profile">
+    <div class="card" style="max-width:520px">
+      <div class="card-title">Your admin account</div>
+      <div id="profile-body" class="adm-sub">Loading…</div>
+    </div>
+  </div>
+
   <!-- AUDIT -->
   <div class="page adm-view" id="view-audit">
     <div class="card" style="padding:0">
@@ -226,7 +234,7 @@ body.sidebar-collapsed .adm-nav-badge{display:none!important}
 
 <script>
 const CURRENT_USER_ID = <?= (int) uid() ?>;
-const VIEW_TITLES = { dashboard: 'Dashboard', users: 'Users', updates: 'Updates', audit: 'Audit Log' };
+const VIEW_TITLES = { dashboard: 'Dashboard', users: 'Users', updates: 'Updates', audit: 'Audit Log', profile: 'Profile' };
 let allUsers = [], counts = {}, statusFilter = 'pending', sortKey = 'created_at', sortDir = 'desc', selected = new Set();
 
 async function adminApi(action, method = 'GET', data = null) {
@@ -274,6 +282,7 @@ function showView(v) {
     if (v === 'users') loadUsers();
     if (v === 'audit') loadAudit();
     if (v === 'updates') loadUpdates();
+    if (v === 'profile') loadProfile();
 }
 function currentView() { return (location.hash.replace('#', '').split(':')[0]) || 'dashboard'; }
 function refreshAll() { showView(currentView()); }
@@ -295,7 +304,9 @@ function actionButtons(u) {
         a.push(`<button class="btn btn-danger btn-sm" onclick="doSuspend(${u.id})">Suspend</button>`);
         if (!u.email_verified && u.email) a.push(`<button class="btn btn-primary btn-sm" onclick="doResend(${u.id})">Resend activation email</button>`);
     }
+    if (u.status === 'approved' && !self && !u.is_admin) a.push(`<button class="btn btn-ghost btn-sm" onclick="doViewAs(${u.id})">View as</button>`);
     if (u.status === 'rejected' || u.status === 'suspended') a.push(`<button class="btn btn-primary btn-sm" onclick="doReactivate(${u.id})">Reactivate</button>`);
+    if ((u.status === 'pending' || u.status === 'rejected') && !self && !u.is_admin) a.push(`<button class="btn btn-ghost btn-sm" onclick="doDelete(${u.id})">Delete</button>`);
     return a.join('');
 }
 function statusBadge(s) {
@@ -315,9 +326,21 @@ async function loadOverview() {
     ).join('') : '<li class="adm-empty">No users yet.</li>';
     document.getElementById('recent-audit').innerHTML = auditList(r.recent_audit);
 }
+function auditTarget(a) {
+    if (a.target_username) return escapeHtml(a.target_username);
+    if (a.target_snapshot) return escapeHtml(a.target_snapshot) + ' <span class="adm-tag">deleted</span>' + (a.target_snapshot_email ? ' <span class="adm-sub">' + escapeHtml(a.target_snapshot_email) + '</span>' : '');
+    return '?';
+}
+async function loadProfile() {
+    const r = await adminApi('get_admin_me');
+    const m = r.me;
+    document.getElementById('profile-body').innerHTML = m ? `<p><strong>${escapeHtml(m.display_name || m.username)}</strong> <span class="adm-tag">super admin</span></p>
+        <p>Username: ${escapeHtml(m.username)}</p><p>Email: ${escapeHtml(m.email || '—')}</p>
+        <p>Member since: ${fmt(m.created_at)}</p><p>Last sign-in: ${fmt(m.last_login_at)}</p>` : 'Not available.';
+}
 function auditList(rows) {
     return rows.length ? rows.map(a =>
-        `<li><div><strong>${escapeHtml(a.action.replace(/_/g, ' '))}</strong> → ${escapeHtml(a.target_username || '?')}<div class="adm-sub">by ${escapeHtml(a.admin_username || '?')} · ${fmt(a.created_at)}${a.detail ? ' · ' + escapeHtml(a.detail) : ''}</div></div></li>`
+        `<li><div><strong>${escapeHtml(a.action.replace(/_/g, ' '))}</strong> → ${auditTarget(a)}<div class="adm-sub">by ${escapeHtml(a.admin_username || '?')} · ${fmt(a.created_at)}${a.detail ? ' · ' + escapeHtml(a.detail) : ''}</div></div></li>`
     ).join('') : '<li class="adm-empty">No admin actions yet.</li>';
 }
 
@@ -329,7 +352,7 @@ async function loadUsers() {
     ['pending', 'approved', 'rejected', 'suspended'].forEach(s => document.getElementById('c-' + s).textContent = counts[s] ?? 0);
     document.getElementById('c-all').textContent = allUsers.length;
     setPendingBadge(counts.pending ?? 0);
-    const live = new Set(allUsers.filter(u => u.status === 'pending').map(u => u.id));
+    const live = new Set(allUsers.filter(u => u.status === 'pending' || u.status === 'rejected').map(u => u.id));
     selected = new Set([...selected].filter(id => live.has(id)));
     renderUsers();
 }
@@ -348,7 +371,7 @@ function visibleUsers() {
     });
     return rows;
 }
-function selectable(u) { return u.status === 'pending' && !u.is_admin && u.id !== CURRENT_USER_ID; }
+function selectable(u) { return (u.status === 'pending' || u.status === 'rejected') && !u.is_admin && u.id !== CURRENT_USER_ID && (statusFilter === 'rejected' ? u.status === 'rejected' : u.status === 'pending'); }
 function renderUsers() {
     document.querySelectorAll('#adm-tabs button').forEach(b => b.classList.toggle('active', b.dataset.status === statusFilter));
     document.querySelectorAll('th.sortable').forEach(th => {
@@ -371,6 +394,8 @@ function renderUsers() {
     document.getElementById('adm-sel-all').checked = pick.length > 0 && pick.every(u => selected.has(u.id));
     document.getElementById('adm-bulk').classList.toggle('show', selected.size > 0);
     document.getElementById('adm-bulk-n').textContent = selected.size + ' selected';
+    document.getElementById('adm-bulk-btn').style.display = statusFilter === 'rejected' ? 'none' : '';
+    document.getElementById('adm-bulk-del').style.display = statusFilter === 'rejected' ? '' : 'none';
 }
 
 // ── Actions ──
@@ -398,6 +423,26 @@ async function doSuspend(id) {
 async function doReactivate(id) { run('admin_reactivate_user', id); }
 async function doResend(id) {
     if (await adminConfirm({ title: 'Resend activation email', message: 'Send a new activation email to this user?', okLabel: 'Send', danger: false })) run('admin_resend_activation', id, 'Activation email sent.');
+}
+async function doDelete(id) {
+    if (await adminConfirm({ title: 'Delete user', message: 'Permanently delete this user. This only works if they own no data at all, and cannot be undone.', okLabel: 'Delete' })) run('admin_delete_user', id, 'User deleted.');
+}
+async function doBulkDelete() {
+    const ids = [...selected];
+    const c = await adminConfirm({ title: 'Delete ' + ids.length + ' users', message: 'Users that own any data, are admins, or are not pending/rejected are skipped and listed. Deleted users cannot be restored.', okLabel: 'Delete ' + ids.length });
+    if (!c) return;
+    const r = await adminApi('admin_bulk_delete', 'POST', { ids });
+    if (r.error) { alert(r.error); return; }
+    selected.clear();
+    alert('Deleted ' + r.deleted + (r.skipped.length ? '. Skipped ' + r.skipped.length + ': ' + r.skipped.map(s => '#' + s.id + ' (' + s.reason + ')').join('; ') : '.'));
+    refreshAll();
+}
+async function doViewAs(id) {
+    const c = await adminConfirm({ title: 'View as this user', message: 'You will see the app as this user, read-only, for up to 30 minutes. The start and end are recorded in the audit log.', okLabel: 'View as', danger: false });
+    if (!c) return;
+    const r = await adminApi('admin_impersonate_start', 'POST', { id });
+    if (r.error) { alert(r.error); return; }
+    location.href = r.redirect;
 }
 async function doBulkReject() {
     const ids = [...selected];
@@ -487,14 +532,14 @@ async function loadAudit() {
     const r = await adminApi('get_admin_audit');
     if (r.error) { alert(r.error); return; }
     document.getElementById('audit-tbody').innerHTML = r.audit.length ? r.audit.map(a =>
-        `<tr><td>${fmt(a.created_at)}</td><td>${escapeHtml(a.admin_username || '?')}</td><td>${escapeHtml(a.action.replace(/_/g, ' '))}</td><td>${escapeHtml(a.target_username || '?')}</td><td>${escapeHtml(a.detail || '')}</td></tr>`
+        `<tr><td>${fmt(a.created_at)}</td><td>${escapeHtml(a.admin_username || '?')}</td><td>${escapeHtml(a.action.replace(/_/g, ' '))}</td><td>${auditTarget(a)}</td><td>${escapeHtml(a.detail || '')}</td></tr>`
     ).join('') : '<tr><td colspan="5" class="adm-empty">No admin actions yet.</td></tr>';
 }
 
 // ── Wiring ──
 document.getElementById('adm-tabs').addEventListener('click', e => {
     const b = e.target.closest('button[data-status]'); if (!b) return;
-    statusFilter = b.dataset.status; renderUsers();
+    statusFilter = b.dataset.status; selected.clear(); renderUsers();
 });
 document.querySelector('#view-users thead').addEventListener('click', e => {
     const th = e.target.closest('th.sortable'); if (!th) return;
@@ -511,6 +556,7 @@ document.getElementById('adm-sel-all').addEventListener('change', e => {
     visibleUsers().filter(selectable).forEach(u => e.target.checked ? selected.add(u.id) : selected.delete(u.id)); renderUsers();
 });
 document.getElementById('adm-bulk-btn').addEventListener('click', doBulkReject);
+document.getElementById('adm-bulk-del').addEventListener('click', doBulkDelete);
 document.getElementById('up-apply').addEventListener('click', () => doUpdate(false));
 document.getElementById('up-force').addEventListener('click', () => doUpdate(true));
 document.getElementById('up-check').addEventListener('click', loadUpdates);

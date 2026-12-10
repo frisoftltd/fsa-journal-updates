@@ -1,14 +1,13 @@
 {
-    "current_version": "3.38.0",
+    "current_version": "3.39.0",
     "release_date": "2026-12-10",
     "changelog": [
-        "Updates moved into the super admin area: a new Updates page shows the installed and latest version with the changelog, per-file results of every run (kept across reloads), update history, backups with one-click rollback, and pending database migrations with a Run migrations button.",
-        "The updater is now admin-only, enforced on the server for every action; the Check Update link is shown to admins only. Changing actions require POST.",
-        "Safer updates: every file is downloaded and checked before anything is written, backed up (including version.json), written atomically, compared with a fresh copy from GitHub, and opcache is cleared. version.json is bumped only if every file succeeded.",
-        "Updater now reads from frisoftltd/fsa-journal-updates and is part of the manifest, so it can update itself.",
-        "New 'Re-apply current version' button repairs files a previous update silently skipped."
+        "Admin pages no longer link into the trader app: Back to App is gone and Profile is now a read-only admin page.",
+        "Delete user: pending and rejected users who own no data can be deleted, one at a time or in bulk from the Rejected tab. Users with any trades, challenges, strategies and so on, admins and your own account are refused with the reason. Each deletion is recorded in the audit log with a username and email snapshot, and the user's uploads folder is removed.",
+        "View as: approved non-admin users can be viewed read-only for up to 30 minutes from the Users page, with a banner and Return to admin button. Start and end are audit-logged, the user's last login is not touched, and the server rejects every action that is not a verified read.",
+        "Audit log: the foreign key that erased audit rows when a user was deleted is dropped (migration 2026_12_11_0001)."
     ],
-    "release_notes": "No migration. IMPORTANT: this release rewrites updater.php, so install it with your existing Update Now one last time, then verify on the server that updater.php and includes/updater_core.php both exist and match the repo. Make sure /backups/ is not served by the web server (nginx ignores the .htaccess the updater writes). The old behaviour of running inline db_migrations from the manifest is gone; use the Updates page. Tested via app/tests/updater_core_guard.php (real apply/rollback in a temp folder with a fake GitHub, and updater.php run as admin and non-admin), plus tools/test-updater-backups.php and the earlier suites. Not tested: a real GitHub fetch, a real MySQL migration run, a real signed-in session, opcache on the live server.",
+    "release_notes": "MIGRATION REQUIRED: 2026_12_11_0001_audit_log_survives_user_deletion.sql. Install via Admin > Updates, then run the migration there; Delete refuses until it has run. Back up the database first. While viewing as a user, Report Card, Review and the report-card templates are unavailable because their read routes also write data. Tested via app/tests/admin_cleanup_guard.php (real delete flow against a scripted fake database, real session switch-back, guard coverage over every router route) plus all earlier suites. Not tested: a real MySQL delete or migration, a real browser session, real file uploads.",
     "files": [
         {"path": "includes/auth.php", "critical": false},
         {"path": "includes/helpers.php", "critical": false},
@@ -32,7 +31,11 @@
         {"path": "tests/admin_dashboard_guard.php", "critical": false},
         {"path": "includes/updater_core.php", "critical": false},
         {"path": "updater.php", "critical": false},
-        {"path": "tests/updater_core_guard.php", "critical": false}
+        {"path": "tests/updater_core_guard.php", "critical": false},
+        {"path": "impersonate.php", "critical": false},
+        {"path": "logout.php", "critical": false},
+        {"path": "migrations/2026_12_11_0001_audit_log_survives_user_deletion.sql", "critical": false},
+        {"path": "tests/admin_cleanup_guard.php", "critical": false}
     ],
     "db_migrations": []
 }

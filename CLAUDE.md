@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-10 (v3.37.0 — admin dashboard redesign, bulk reject, admins land on admin.php, no-challenge alerts fix)
+**Last Updated:** 2026-12-10 (v3.38.0 — admin-only Updates panel, safer updater with logs, hash checks and rollback)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.37.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.38.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -1078,6 +1078,12 @@ boundaries. **Could not test the real SMTP send or anything against a real MySQL
 live check (a reset email to a real inbox, then the full flow) is the real verification this
 needs. `php -l` clean on every changed/new file.
 
+### Updates panel and updater rewrite (v3.38.0)
+
+The updater is admin-only: `updater.php` calls `requireLogin()` then `requireAdmin()` before anything else, changing actions (`apply`, `rollback`, `run_migrations`) accept POST with a JSON content type only, and the sidebar "Check Update" link is shown to admins only and opens `admin.php#updates`. All logic is in `includes/updater_core.php`. Before v3.38.0 any logged-in user could open `updater.php` and run Update Now, and the link was in every user's sidebar.
+
+`updaterApply()` downloads every file first (cache-busted `?cb=`, TLS verified, PHP files syntax-checked with `token_get_all`), refuses unsafe paths and `includes/config.php`, `version.json` and `backups/` whatever the manifest says, backs up every file it will replace plus `version.json` (with a `_manifest.json` that lists files the update creates), writes each file atomically (temp file + rename), confirms the disk hash, clears opcache, re-fetches each file from GitHub and compares hashes, and bumps `version.json` only if every file passed. Nothing is written if any download, check or backup fails. Runs are stored in `backups/update_log.json` (last 30). Rollback restores the backup (including `version.json`) and removes files the update added. "Re-apply current version" re-runs the same version to repair a skipped file. Inline manifest `db_migrations` are no longer executed; pending `migrations/*.sql` files are shown in the panel and run with the same `schema_migrations` rules as `migrate.php`. `updater.php` and `includes/updater_core.php` are in the manifest and written last. The repo-root `updater.php` is an old unused copy; the live one is `app/updater.php`.
+
 ### Admin dashboard redesign (v3.37.0)
 
 `admin.php` now uses the main app's own `css/style.css` + `css/brand.css`, sidebar/topbar markup and `.kpi`/`.card`/`.table-wrap` classes, with three hash views (`#dashboard`, `#users`, `#audit`) and a pending badge on Users. Users are fetched once (`status=all`) and filtered, searched and sorted client-side; the status tabs are the status filter. Reject, Suspend, Approve, Resend and bulk reject all go through one confirm dialog. `bulkReject()` rejects only pending, non-admin, non-self users in one transaction, writes one `bulk_reject` audit row per user, and sends no email. `login.php` sends `is_admin=1` users to `admin.php` (`loginLandingPage()`); everyone else still lands on `index.php`. `AlertController::getAlerts()` returns `[]` when a user has no active challenge.
@@ -1628,7 +1634,7 @@ refresh first (`Ctrl+Shift+R`) — a stale cached JS file is the single most com
 9. **Database changes go through tracked migrations** (§3A) — never manual SQL.
 10. **Brand lives in CSS variables** — never hardcode colors.
 11. **Always test after deploy** — dashboard, add trade, challenges, profile, calculator.
-12. **Never edit `updater.php`** — it's battle-tested.
+12. **Change the updater only through `includes/updater_core.php`** (v3.38.0 design, tested by `tests/updater_core_guard.php`); `updater.php` is just its admin-gated endpoint.
 13. **When a change is agreed, implement it and commit, tag, push, and release in the
     same turn** — do not stop to ask for confirmation. Finish the whole pipeline
     (commit → tag → push → GitHub Release) before ending the turn, not just the code
@@ -1750,7 +1756,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.37.0
+Current Version: v3.38.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

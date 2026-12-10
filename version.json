@@ -1,14 +1,14 @@
 {
-    "current_version": "3.37.0",
+    "current_version": "3.38.0",
     "release_date": "2026-12-10",
     "changelog": [
-        "Super admin dashboard redesigned on the main app's own look: dark navy sidebar, topbar, stat cards, hash views for Dashboard, Users and Audit Log, a pending badge on Users, and a phone-width layout.",
-        "Dashboard overview: total, pending, approved, rejected, suspended, signups in the last 7 days and users active in the last 7 days, the 10 newest signups with quick Approve/Reject, and the 10 latest audit entries.",
-        "Users table: search, sortable columns, coloured status badges, a confirm dialog before every Approve/Reject/Suspend/Resend, and a 'Reject all selected' bulk action for pending users (one audit row per user, no email sent).",
-        "Admins now land on admin.php after signing in; regular users still go to the app. Back to App, Profile and Logout are in the admin sidebar.",
-        "Fix: a brand-new account with no challenge no longer crashes the dashboard alerts call (AlertController::getAlerts() now returns an empty list)."
+        "Updates moved into the super admin area: a new Updates page shows the installed and latest version with the changelog, per-file results of every run (kept across reloads), update history, backups with one-click rollback, and pending database migrations with a Run migrations button.",
+        "The updater is now admin-only, enforced on the server for every action; the Check Update link is shown to admins only. Changing actions require POST.",
+        "Safer updates: every file is downloaded and checked before anything is written, backed up (including version.json), written atomically, compared with a fresh copy from GitHub, and opcache is cleared. version.json is bumped only if every file succeeded.",
+        "Updater now reads from frisoftltd/fsa-journal-updates and is part of the manifest, so it can update itself.",
+        "New 'Re-apply current version' button repairs files a previous update silently skipped."
     ],
-    "release_notes": "No migration. New actions: get_admin_overview, get_admin_audit, admin_bulk_reject, all behind AdminController's constructor requireAdmin(). Bulk reject skips (and reports) anything that is not a pending, non-admin, non-self user. Because Update Now has proved unreliable, verify on the server that admin.php, login.php, includes/helpers.php, includes/router.php, includes/controllers/AdminController.php and includes/controllers/AlertController.php match the repo. Separate manual task on the server: includes/config.php defines MAIL_FROM and MAIL_PASSWORD twice. Tested via the new app/tests/admin_dashboard_guard.php (22/22) plus the four earlier suites (77/77) and a throwaway headless-browser pass over stubbed data at 1280px and 390px; not tested against the real database, the real SMTP send or a real signed-in session.",
+    "release_notes": "No migration. IMPORTANT: this release rewrites updater.php, so install it with your existing Update Now one last time, then verify on the server that updater.php and includes/updater_core.php both exist and match the repo. Make sure /backups/ is not served by the web server (nginx ignores the .htaccess the updater writes). The old behaviour of running inline db_migrations from the manifest is gone; use the Updates page. Tested via app/tests/updater_core_guard.php (real apply/rollback in a temp folder with a fake GitHub, and updater.php run as admin and non-admin), plus tools/test-updater-backups.php and the earlier suites. Not tested: a real GitHub fetch, a real MySQL migration run, a real signed-in session, opcache on the live server.",
     "files": [
         {"path": "includes/auth.php", "critical": false},
         {"path": "includes/helpers.php", "critical": false},
@@ -29,7 +29,10 @@
         {"path": "tests/admin_approval_guard.php", "critical": false},
         {"path": "verify.php", "critical": false},
         {"path": "tests/activation_resend_guard.php", "critical": false},
-        {"path": "tests/admin_dashboard_guard.php", "critical": false}
+        {"path": "tests/admin_dashboard_guard.php", "critical": false},
+        {"path": "includes/updater_core.php", "critical": false},
+        {"path": "updater.php", "critical": false},
+        {"path": "tests/updater_core_guard.php", "critical": false}
     ],
     "db_migrations": []
 }

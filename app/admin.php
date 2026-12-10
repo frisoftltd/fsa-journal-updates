@@ -1,6 +1,6 @@
 <?php
 /**
- * FundedControl — Super Admin Dashboard (v3.37.0)
+ * FundedControl — Super Admin Dashboard (v3.38.0)
  * Standalone page on the main app's own sidebar/topbar/cards (css/style.css + brand.css).
  * requireAdmin() gates the page and, again, every API action it calls (AdminController).
  */
@@ -71,6 +71,7 @@ body.sidebar-collapsed .adm-nav-badge{display:none!important}
     <div class="nav-section">Admin</div>
     <a href="#dashboard" data-view="dashboard"><span class="icon">📊</span><span class="nav-label">Dashboard</span></a>
     <a href="#users" data-view="users"><span class="icon">👥</span><span class="nav-label">Users</span><span class="adm-nav-badge" id="nav-pending-badge"></span></a>
+    <a href="#updates" data-view="updates"><span class="icon">🔄</span><span class="nav-label">Updates</span></a>
     <a href="#audit" data-view="audit"><span class="icon">📜</span><span class="nav-label">Audit Log</span></a>
     <div class="nav-section">Account</div>
     <a href="index.php"><span class="icon">↩️</span><span class="nav-label">Back to App</span></a>
@@ -162,6 +163,41 @@ body.sidebar-collapsed .adm-nav-badge{display:none!important}
     </div>
   </div>
 
+  <!-- UPDATES -->
+  <div class="page adm-view" id="view-updates">
+    <div class="adm-grid">
+      <div class="card">
+        <div class="card-title">Version</div>
+        <div id="up-versions" class="adm-sub">Checking…</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+          <button class="btn btn-primary" id="up-apply" style="display:none">Update now</button>
+          <button class="btn btn-ghost" id="up-force" title="Re-download and re-check every file of the current version">Re-apply current version</button>
+          <button class="btn btn-ghost" id="up-check">Check again</button>
+        </div>
+        <div class="card-title" style="margin-top:18px">What's new</div>
+        <ul class="adm-list" id="up-changelog"></ul>
+        <div class="adm-sub" id="up-notes" style="margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Database migrations</div>
+        <div id="up-mig" class="adm-sub">Checking…</div>
+        <button class="btn btn-primary" id="up-mig-run" style="display:none;margin-top:12px">Run migrations</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="card-title">Latest run <span id="up-run-meta" class="adm-sub"></span></div>
+      <div id="up-run-msg" style="margin-bottom:8px"></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>File</th><th>Result</th><th>Detail</th></tr></thead>
+        <tbody id="up-files"><tr><td colspan="3" class="adm-empty">No update has been run yet.</td></tr></tbody>
+      </table></div>
+    </div>
+    <div class="adm-grid" style="margin-top:14px">
+      <div class="card"><div class="card-title">History</div><ul class="adm-list" id="up-history"></ul></div>
+      <div class="card"><div class="card-title">Backups</div><ul class="adm-list" id="up-backups"></ul></div>
+    </div>
+  </div>
+
   <!-- AUDIT -->
   <div class="page adm-view" id="view-audit">
     <div class="card" style="padding:0">
@@ -190,7 +226,7 @@ body.sidebar-collapsed .adm-nav-badge{display:none!important}
 
 <script>
 const CURRENT_USER_ID = <?= (int) uid() ?>;
-const VIEW_TITLES = { dashboard: 'Dashboard', users: 'Users', audit: 'Audit Log' };
+const VIEW_TITLES = { dashboard: 'Dashboard', users: 'Users', updates: 'Updates', audit: 'Audit Log' };
 let allUsers = [], counts = {}, statusFilter = 'pending', sortKey = 'created_at', sortDir = 'desc', selected = new Set();
 
 async function adminApi(action, method = 'GET', data = null) {
@@ -237,6 +273,7 @@ function showView(v) {
     if (v === 'dashboard') loadOverview();
     if (v === 'users') loadUsers();
     if (v === 'audit') loadAudit();
+    if (v === 'updates') loadUpdates();
 }
 function currentView() { return (location.hash.replace('#', '').split(':')[0]) || 'dashboard'; }
 function refreshAll() { showView(currentView()); }
@@ -373,6 +410,78 @@ async function doBulkReject() {
     refreshAll();
 }
 
+// ── Updates ──
+async function updaterApi(action, body) {
+    const opts = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    const res = await fetch('updater.php?action=' + action, opts);
+    return res.json();
+}
+let upStatus = null;
+function runBadge(s) {
+    const cls = { written: 'badge-win', success: 'badge-win', skipped: 'badge-be', failed: 'badge-loss', mismatch: 'badge-loss' }[s] || 'badge-be';
+    return `<span class="badge ${cls}">${escapeHtml(s)}</span>`;
+}
+function showRun(run) {
+    if (!run) return;
+    document.getElementById('up-run-meta').textContent = `${run.kind} · ${run.time} · ${run.admin || ''}${run.backup ? ' · ' + run.backup : ''}${run.opcache_reset ? ' · opcache cleared' : ''}`;
+    document.getElementById('up-run-msg').innerHTML = (run.status === 'success' ? '<span class="badge badge-win">success</span> ' : '<span class="badge badge-loss">failed</span> ')
+        + escapeHtml(run.error || (run.kind === 'update' ? `Updated to v${run.to}.` : 'Rollback complete.'));
+    document.getElementById('up-files').innerHTML = (run.files || []).length ? run.files.map(f =>
+        `<tr><td>${escapeHtml(f.path)}</td><td>${runBadge(f.status)}</td><td>${escapeHtml(f.detail || '')}</td></tr>`).join('')
+        : '<tr><td colspan="3" class="adm-empty">No files were processed.</td></tr>';
+}
+async function loadUpdates() {
+    const r = await updaterApi('check');
+    if (r.error) { alert(r.error); return; }
+    upStatus = r;
+    document.getElementById('up-versions').innerHTML = `Installed <strong>v${escapeHtml(r.local_version)}</strong>${r.local_date ? ' (' + escapeHtml(r.local_date) + ')' : ''}<br>Latest on GitHub <strong>${r.remote_version ? 'v' + escapeHtml(r.remote_version) : 'unknown'}</strong>${r.release_date ? ' (' + escapeHtml(r.release_date) + ')' : ''}`
+        + (r.remote_error ? `<br><span style="color:var(--red)">${escapeHtml(r.remote_error)}</span>` : (r.has_update ? '<br><span style="color:var(--green)">An update is available.</span>' : '<br>You are up to date.'));
+    document.getElementById('up-apply').style.display = r.has_update ? '' : 'none';
+    document.getElementById('up-apply').textContent = r.has_update ? 'Update to v' + r.remote_version : '';
+    document.getElementById('up-changelog').innerHTML = (r.changelog || []).map(c => `<li>${escapeHtml(c)}</li>`).join('') || '<li class="adm-sub">No changelog.</li>';
+    document.getElementById('up-notes').textContent = r.release_notes || '';
+    const m = r.migrations, box = document.getElementById('up-mig'), btn = document.getElementById('up-mig-run');
+    if (!m) { box.textContent = r.migrations_error || 'Unavailable.'; btn.style.display = 'none'; }
+    else {
+        const pend = Object.keys(m.pending || {});
+        let h = `${m.settled_count} applied.`;
+        if (m.mismatches.length) h += `<br><span style="color:var(--red)">Blocked: these applied files changed on disk: ${m.mismatches.map(escapeHtml).join(', ')}</span>`;
+        h += pend.length ? `<br>${pend.length} pending:<ul class="adm-list">${pend.map(f => `<li>${escapeHtml(f)}${m.pending[f].error ? `<div class="adm-sub" style="color:var(--red)">Failed before: ${escapeHtml(m.pending[f].error)}</div>` : ''}</li>`).join('')}</ul>` : '<br>Nothing pending.';
+        if (r.inline_migrations_ignored) h += `<br><span class="adm-sub">The manifest has ${r.inline_migrations_ignored} inline db_migrations; they are ignored.</span>`;
+        box.innerHTML = h;
+        btn.style.display = pend.length && !m.mismatches.length ? '' : 'none';
+    }
+    document.getElementById('up-history').innerHTML = (r.log || []).map((l, i) =>
+        `<li><div>${runBadge(l.status)} <strong>${escapeHtml(l.kind)}</strong> ${l.kind === 'update' ? 'v' + escapeHtml(l.from || '?') + ' → v' + escapeHtml(l.to || '?') : ''}<div class="adm-sub">${escapeHtml(l.time)} · ${escapeHtml(l.admin || '')}</div></div><button class="btn btn-ghost btn-sm" onclick="showRun(upStatus.log[${i}])">View</button></li>`).join('') || '<li class="adm-sub">No runs yet.</li>';
+    document.getElementById('up-backups').innerHTML = (r.backups || []).slice(0, 10).map(b =>
+        `<li><div>${escapeHtml(b.name)}<div class="adm-sub">${new Date(b.date * 1000).toISOString().slice(0, 16).replace('T', ' ')}</div></div><button class="btn btn-danger btn-sm" data-backup="${escapeHtml(b.name)}">Roll back</button></li>`).join('') || '<li class="adm-sub">No backups.</li>';
+    if (r.log && r.log[0]) showRun(r.log[0]);
+}
+async function doUpdate(force) {
+    const c = await adminConfirm({ title: force ? 'Re-apply current version' : 'Update to v' + upStatus.remote_version,
+        message: 'Every changed file is backed up first, checked against GitHub afterwards, and version.json only changes if all of them match.', okLabel: force ? 'Re-apply' : 'Update', danger: false });
+    if (!c) return;
+    document.getElementById('up-run-msg').textContent = 'Updating… do not close this page.';
+    const r = await updaterApi('apply', { force: !!force });
+    if (r.error && !r.files) { alert(r.error); return; }
+    showRun(r); loadUpdates();
+}
+async function doRollback(name) {
+    const c = await adminConfirm({ title: 'Roll back', message: 'Restore the files saved in ' + name + '? Files that update added are removed.', okLabel: 'Roll back' });
+    if (!c) return;
+    const r = await updaterApi('rollback', { backup: name });
+    if (r.error && !r.files) { alert(r.error); return; }
+    showRun(r); loadUpdates();
+}
+async function doRunMigrations() {
+    const c = await adminConfirm({ title: 'Run migrations', message: 'Back up the database first. Pending migrations run in order and stop at the first failure.', okLabel: 'Run', danger: false });
+    if (!c) return;
+    const r = await updaterApi('run_migrations', {});
+    if (r.error) { alert(r.error); return; }
+    alert(r.blocked ? 'Blocked: an applied migration file has changed.' : (r.results.map(x => x.filename + ': ' + x.status + (x.error ? ' (' + x.error + ')' : '')).join('\n') || 'Nothing to run.'));
+    loadUpdates();
+}
+
 // ── Audit ──
 async function loadAudit() {
     const r = await adminApi('get_admin_audit');
@@ -402,6 +511,11 @@ document.getElementById('adm-sel-all').addEventListener('change', e => {
     visibleUsers().filter(selectable).forEach(u => e.target.checked ? selected.add(u.id) : selected.delete(u.id)); renderUsers();
 });
 document.getElementById('adm-bulk-btn').addEventListener('click', doBulkReject);
+document.getElementById('up-apply').addEventListener('click', () => doUpdate(false));
+document.getElementById('up-force').addEventListener('click', () => doUpdate(true));
+document.getElementById('up-check').addEventListener('click', loadUpdates);
+document.getElementById('up-mig-run').addEventListener('click', doRunMigrations);
+document.getElementById('up-backups').addEventListener('click', e => { const b = e.target.closest('button[data-backup]'); if (b) doRollback(b.dataset.backup); });
 document.getElementById('adm-bulk-clear').addEventListener('click', () => { selected.clear(); renderUsers(); });
 document.getElementById('hamburger-btn').addEventListener('click', () => document.getElementById('adm-sidebar').classList.toggle('open'));
 document.addEventListener('click', e => {

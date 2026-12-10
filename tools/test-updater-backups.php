@@ -26,26 +26,18 @@ function assertTrue($cond, string $label) {
 }
 
 $repoRoot = dirname(__DIR__);
-$realUpdater = $repoRoot . '/app/updater.php';
-if (!is_file($realUpdater)) { fwrite(STDERR, "Cannot find app/updater.php from $repoRoot\n"); exit(1); }
+$realUpdater = $repoRoot . '/app/includes/updater_core.php';
+if (!is_file($realUpdater)) { fwrite(STDERR, "Cannot find app/includes/updater_core.php from $repoRoot\n"); exit(1); }
 
 $tmpRoot = sys_get_temp_dir() . '/fc-updater-test-' . uniqid();
 mkdir($tmpRoot, 0755, true);
 mkdir($tmpRoot . '/includes', 0755, true);
 mkdir($tmpRoot . '/backups', 0755, true);
-copy($realUpdater, $tmpRoot . '/updater.php');
-file_put_contents($tmpRoot . '/includes/config.php', "<?php\nfunction requireLogin() {}\n");
-
-// Load the real file's functions once, with no $_GET['action'] set (so its own API switch
-// block, which calls exit(), never runs) and stdout discarded (the trailing HTML page).
-$_GET = [];
-ob_start();
-chdir($tmpRoot);
-include $tmpRoot . '/updater.php';
-ob_end_clean();
+define('BACKUP_DIR', $tmpRoot . '/backups/');
+require $repoRoot . '/app/includes/updater_core.php';
 
 if (!function_exists('getBackups') || !function_exists('pruneOldBackups') || !function_exists('deleteDirRecursive')) {
-    fwrite(STDERR, "updater.php's own functions did not load -- aborting.\n");
+    fwrite(STDERR, "updater_core.php's own functions did not load -- aborting.\n");
     exit(1);
 }
 

@@ -265,6 +265,8 @@ function updateSidebarFromUser(){
     // API actions independently re-check is_admin server-side regardless of this.
     const adminLink = document.getElementById('admin-nav-link');
     if(adminLink) adminLink.style.display = (parseInt(u.is_admin||0,10)===1) ? '' : 'none';
+    const updateLink = document.getElementById('update-link');
+    if(updateLink) updateLink.style.display = (parseInt(u.is_admin||0,10)===1) ? '' : 'none';
     const adminBadge = document.getElementById('admin-pending-badge');
     if(adminBadge){
         const pending = parseInt(u.pending_user_count||0,10);

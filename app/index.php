@@ -110,7 +110,7 @@ if (localStorage.getItem('fc_sidebar_collapsed') === '1') document.body.classLis
          requireAdmin() server-side regardless of whether this link is visible. -->
     <a href="admin.php" id="admin-nav-link" style="display:none"><span class="icon">🛡️</span><span class="nav-label">Admin</span><span id="admin-pending-badge" style="display:none;margin-left:auto;background:var(--orange,#F59E0B);color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;font-weight:600"></span></a>
     <a href="logout.php"><span class="icon">🚪</span><span class="nav-label">Logout</span></a>
-    <a href="updater.php" style="border-top:1px solid var(--border);color:var(--text3)" id="update-link"><span class="icon">🔄</span><span class="nav-label">Check Update</span> <span id="update-dot" style="display:none;width:8px;height:8px;border-radius:50%;background:var(--green);margin-left:auto"></span></a>
+    <a href="admin.php#updates" style="display:none;border-top:1px solid var(--border);color:var(--text3)" id="update-link"><span class="icon">🔄</span><span class="nav-label">Check Update</span> <span id="update-dot" style="display:none;width:8px;height:8px;border-radius:50%;background:var(--green);margin-left:auto"></span></a>
   </nav>
   <div class="sidebar-bottom">
     <!-- Challenge Switcher -->

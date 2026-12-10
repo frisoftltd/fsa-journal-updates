@@ -4,6 +4,7 @@
  * Validates token from email link, activates account
  */
 require_once 'includes/config.php';
+require_once 'includes/auth.php';
 
 $status = 'invalid';
 $message = '';
@@ -14,7 +15,7 @@ if ($token) {
     $db = getDB();
 
     // Find user with this token
-    $s = $db->prepare("SELECT id, username, email, email_verified FROM users WHERE verification_token = ?");
+    $s = $db->prepare("SELECT id, username, email, email_verified, verification_sent_at FROM users WHERE verification_token = ?");
     $s->execute([$token]);
     $user = $s->fetch();
 
@@ -22,6 +23,9 @@ if ($token) {
         if ($user['email_verified'] == 1) {
             $status = 'already';
             $message = 'Your email is already verified. You can sign in.';
+        } elseif (verificationTokenExpired($user['verification_sent_at'])) {
+            $status = 'invalid';
+            $message = 'This verification link has expired. Sign in and use "Resend verification email" for a new one.';
         } else {
             // Verify the email
             $s = $db->prepare("UPDATE users SET email_verified = 1, verification_token = NULL WHERE id = ?");

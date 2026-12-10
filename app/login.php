@@ -13,31 +13,21 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
     $db = getDB();
 
     if (!empty($_POST['resend'])) {
-        // v3.35.0 — "Resend verification email." Generic response regardless of whether
-        // the account exists, is already verified, or was throttled — none of those are
-        // ever distinguishable from the message shown, same enumeration-safe convention
-        // forgot-password.php uses. Throttled to at most one send per account per 5
-        // minutes (shouldThrottleResend(), includes/auth.php) — checked against the same
-        // verification_sent_at column register.php's own initial send already writes.
+        // Generic reply for unknown/ineligible/throttled accounts; honest only if an eligible send fails.
         $lastInput = trim($_POST['username'] ?? '');
+        $state = 'missing'; $sent = null;
         if ($lastInput !== '') {
             $s = $db->prepare("SELECT id, username, email, status, email_verified, verification_token, verification_sent_at FROM users WHERE username = ? OR email = ?");
             $s->execute([$lastInput, $lastInput]);
             $u = $s->fetch();
-            // v3.36.0 — a 'pending' account has no verification_token at all yet (only
-            // approve() mints one); resending anything for it would have nothing real to
-            // send. Only an 'approved'-but-not-yet-verified account (the normal window
-            // right after approval, before the link is clicked) can resend.
-            if ($u && $u['email'] && ($u['status'] ?? 'approved') === 'approved' && (int) ($u['email_verified'] ?? 0) === 0 && !shouldThrottleResend($u['verification_sent_at'])) {
-                // Reuses the same token already on file rather than minting a new one —
-                // an old, unclicked verification email still works after a resend instead
-                // of silently becoming invalid.
-                $token = $u['verification_token'] ?: generateToken();
-                $db->prepare("UPDATE users SET verification_token = ?, verification_sent_at = NOW() WHERE id = ?")->execute([$token, $u['id']]);
-                sendVerificationEmail($u['email'], $u['username'], $token);
+            $state = activationResendState($u);
+            if ($state === 'ok') {
+                $token = generateToken();
+                $sent = sendVerificationEmail($u['email'], $u['username'], $token);
+                if ($sent) $db->prepare("UPDATE users SET verification_token = ?, verification_sent_at = NOW() WHERE id = ?")->execute([$token, $u['id']]);
             }
         }
-        $resendMessage = "If that account needs a new verification link, we've sent one — check your inbox.";
+        $resendMessage = loginResendMessage($state, $sent);
     } else {
         $s = $db->prepare("SELECT * FROM users WHERE username=? OR email=?");
         $lastInput = trim($_POST['username']);

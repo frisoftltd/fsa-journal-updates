@@ -138,6 +138,7 @@ function renderTable(users) {
         }
         if (u.status === 'approved' && !isSelf) {
             actions.push(`<button class="suspend" onclick="suspendUser(${u.id})">Suspend</button>`);
+            if (!u.email_verified && u.email) actions.push(`<button class="approve" onclick="resendActivation(${u.id})">Resend activation email</button>`);
         }
         if (u.status === 'rejected' || u.status === 'suspended') {
             actions.push(`<button class="reactivate" onclick="reactivateUser(${u.id})">Reactivate</button>`);
@@ -162,6 +163,13 @@ async function approveUser(id) {
     const r = await adminApi('admin_approve_user', 'POST', { id });
     if (r.error) { alert(r.error); return; }
     if (r.email_sent === false) alert('User approved, but the activation email failed to send — check the server log.');
+    loadUsers(currentStatus);
+}
+async function resendActivation(id) {
+    if (!confirm('Send a new activation email to this user?')) return;
+    const r = await adminApi('admin_resend_activation', 'POST', { id });
+    if (r.error) { alert(r.error); return; }
+    alert('Activation email sent.');
     loadUsers(currentStatus);
 }
 async function rejectUser(id) {

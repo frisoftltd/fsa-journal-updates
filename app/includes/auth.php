@@ -25,7 +25,7 @@ function generateToken($length = 32) {
  * the server's capability list can only be trusted once encrypted). Switching provider
  * (e.g. to Brevo) later needs no code change — only these six config.php constants.
  */
-function smtpSend($toEmail, $subject, $htmlBody) {
+function smtpSend($toEmail, $subject, $htmlBody, $action = 'mail') {
     if (!defined('MAIL_HOST') || !defined('MAIL_USERNAME') || !defined('MAIL_PASSWORD') || !defined('MAIL_FROM')) {
         error_log('SMTP send skipped: mail is not configured (MAIL_HOST/MAIL_USERNAME/MAIL_PASSWORD/MAIL_FROM missing from config.php)');
         return false;
@@ -116,8 +116,18 @@ function smtpSend($toEmail, $subject, $htmlBody) {
     $success = strpos($response, '250') !== false;
     if (!$success) {
         smtpLogFailure('send', $toEmail, smtpResponseCode($response), $response);
+    } else {
+        error_log(smtpSuccessLine($action, $toEmail));
     }
     return $success;
+}
+
+/** One success log line: the action and the recipient's domain only, never the address. */
+function smtpSuccessLine($action, $toEmail) {
+    $at = strrchr((string) $toEmail, '@');
+    $domain = $at === false ? '' : strtolower(preg_replace('/[^a-z0-9.\-]/i', '', substr($at, 1)));
+    $action = preg_replace('/[^a-z_]/', '', (string) $action);
+    return 'SMTP sent: action=' . ($action ?: 'mail') . ' domain=' . ($domain ?: 'unknown');
 }
 
 /** The leading 3-digit code off an SMTP response's first line, e.g. "535" from "535 5.7.8
@@ -179,7 +189,7 @@ function sendVerificationEmail($toEmail, $username, $token) {
 </body>
 </html>';
 
-    return smtpSend($toEmail, $subject, $htmlBody);
+    return smtpSend($toEmail, $subject, $htmlBody, 'verification');
 }
 
 /**
@@ -228,7 +238,7 @@ function sendApprovalEmail($toEmail, $username, $token) {
 </body>
 </html>';
 
-    return smtpSend($toEmail, $subject, $htmlBody);
+    return smtpSend($toEmail, $subject, $htmlBody, 'approval');
 }
 
 /**
@@ -262,7 +272,7 @@ function sendAdminSignupNotification($username, $email) {
     </div>
 </body>
 </html>';
-    return smtpSend(ADMIN_NOTIFY_EMAIL, $subject, $htmlBody);
+    return smtpSend(ADMIN_NOTIFY_EMAIL, $subject, $htmlBody, 'admin_signup');
 }
 
 /**
@@ -289,7 +299,7 @@ function sendRejectionEmail($toEmail, $username, ?string $reason) {
     </div>
 </body>
 </html>';
-    return smtpSend($toEmail, $subject, $htmlBody);
+    return smtpSend($toEmail, $subject, $htmlBody, 'rejection');
 }
 
 /**
@@ -326,7 +336,7 @@ function sendPasswordResetEmail($toEmail, $username, $token) {
 </body>
 </html>';
 
-    return smtpSend($toEmail, $subject, $htmlBody);
+    return smtpSend($toEmail, $subject, $htmlBody, 'password_reset');
 }
 
 /**
@@ -376,6 +386,30 @@ function shouldThrottleResend(?string $lastSentAt, int $windowSeconds = 300, ?in
     $last = strtotime($lastSentAt);
     if ($last === false) return false;
     return ($now - $last) < $windowSeconds;
+}
+
+/** Expired when the link's send time is over $ttlSeconds old; unknown (null/unparseable) time is not expired. */
+function verificationTokenExpired(?string $sentAt, int $ttlSeconds = 86400, ?int $now = null): bool {
+    if ($sentAt === null) return false;
+    $sent = strtotime($sentAt);
+    if ($sent === false) return false;
+    return (($now ?? time()) - $sent) >= $ttlSeconds;
+}
+
+/** Who may get an activation resend: 'ok', or the reason not (login treats every non-ok alike). */
+function activationResendState($u, ?int $now = null): string {
+    if (!$u) return 'missing';
+    if (!$u['email']) return 'no_email';
+    if (($u['status'] ?? 'approved') !== 'approved') return 'not_approved';
+    if ((int) ($u['email_verified'] ?? 0) !== 0) return 'verified';
+    if (shouldThrottleResend($u['verification_sent_at'] ?? null, 300, $now)) return 'throttled';
+    return 'ok';
+}
+
+/** Login-page resend wording: generic always, except an honest failure once the account was eligible. */
+function loginResendMessage(string $state, ?bool $sent): string {
+    if ($state === 'ok' && $sent === false) return "We couldn't send the email right now. Please try again in a few minutes.";
+    return "If that account needs a new verification link, we've sent one — check your inbox.";
 }
 
 /**

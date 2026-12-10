@@ -161,6 +161,33 @@ class AdminController {
         jsonResponse(['success' => true]);
     }
 
+    /** Re-sends the approval email to an approved, unverified user: fresh token, 5-minute throttle. */
+    public function resendActivation() {
+        $targetId = validId($this->bodyId());
+        if (!$targetId) jsonError('Invalid user id.');
+        $q = $this->db->prepare("SELECT id, username, email, status, email_verified, verification_sent_at FROM users WHERE id = ?");
+        $q->execute([$targetId]);
+        $user = $q->fetch();
+        $state = activationResendState($user);
+        $why = [
+            'missing' => 'User not found.',
+            'no_email' => 'This user has no email address on file.',
+            'not_approved' => 'Only approved users can be sent an activation email.',
+            'verified' => 'This user is already verified.',
+            'throttled' => 'An activation email was sent less than 5 minutes ago. Try again shortly.',
+        ];
+        if ($state !== 'ok') jsonError($why[$state]);
+
+        $token = generateToken();
+        if (!sendApprovalEmail($user['email'], $user['username'], $token)) {
+            error_log("Activation resend failed to send: user_id={$targetId}");
+            jsonError('The activation email failed to send. Nothing was changed - check the server log.');
+        }
+        $this->db->prepare("UPDATE users SET verification_token = ?, verification_sent_at = NOW() WHERE id = ?")->execute([$token, $targetId]);
+        $this->logAudit('resend_activation', $targetId, null);
+        jsonResponse(['success' => true, 'email_sent' => true]);
+    }
+
     private function bodyId() {
         $d = jsonInput();
         return $d['id'] ?? 0;

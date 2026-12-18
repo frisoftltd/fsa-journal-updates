@@ -84,10 +84,87 @@ function startTestDb(): array {
     return [null, null, 'MariaDB did not start in time'];
 }
 
-[$db, $cleanup, $why] = startTestDb();
-if (!$db) {
-    fwrite(STDOUT, "DB-backed tests SKIPPED ($why).\nhyro_import_controller_test.php: $pass passed, $fail failed (static checks only)\n");
-    exit($fail ? 1 : 0);
+// ---- HYRO_TEST_DSN mode: scratch databases on a server you name; the named database itself is never written.
+// Returns an error string when the DSN is not acceptable, else null.
+function dsnGuard(string $dsn): ?string {
+    if (stripos($dsn, 'mysql:') !== 0) return 'DSN must start with "mysql:".';
+    $kv = [];
+    foreach (explode(';', substr($dsn, 6)) as $part) {
+        if (trim($part) === '') continue;
+        $eq = strpos($part, '=');
+        if ($eq === false) return 'Malformed DSN part "' . $part . '".';
+        $k = strtolower(trim(substr($part, 0, $eq)));
+        if (isset($kv[$k])) return "DSN repeats \"$k\".";
+        $kv[$k] = trim(substr($part, $eq + 1));
+    }
+    $name = $kv['dbname'] ?? '';
+    if ($name === '') return 'DSN must name a database (dbname=...).';
+    if (strtolower($name) === 'fundedcontrol') return 'Refusing: "fundedcontrol" is the live database.';
+    if (!preg_match('/_(check|test)$/', $name)) return "Refusing: database \"$name\" does not end in _check or _test.";
+    if (!preg_match('/^[A-Za-z0-9_]+$/', $name)) return 'Refusing: database name has unexpected characters.';
+    return null;
+}
+foreach ([
+    ['mysql:host=127.0.0.1;dbname=fc_hyro_check', null], ['mysql:host=127.0.0.1;port=3306;dbname=fc_hyro_test', null],
+    ['mysql:host=127.0.0.1;dbname=fundedcontrol', 'live'], ['mysql:host=127.0.0.1;dbname=FundedControl', 'live'],
+    ['mysql:host=127.0.0.1;dbname=fc_hyro', 'does not end'], ['mysql:host=127.0.0.1;dbname=fc_check_backup', 'does not end'],
+    ['mysql:host=127.0.0.1', 'must name'], ['mysql:host=127.0.0.1;dbname=', 'must name'],
+    ['mysql:host=127.0.0.1;dbname=fc_check;dbname=fundedcontrol', 'repeats'], ['pgsql:dbname=x_check', 'must start'],
+    ['mysql:host=127.0.0.1;dbname=fc check_check', 'unexpected'],
+] as [$dsn, $needle]) {
+    $r = dsnGuard($dsn);
+    check("dsn guard: $dsn", $needle === null ? $r : ($r !== null && stripos($r, $needle) !== false), $needle === null ? null : true);
+}
+
+function connectViaDsn(string $dsn): array {
+    $err = dsnGuard($dsn);
+    if ($err) return [null, null, $err, null];
+    $user = getenv('HYRO_TEST_USER') !== false ? getenv('HYRO_TEST_USER') : 'root';
+    $pass = getenv('HYRO_TEST_PASS') !== false ? getenv('HYRO_TEST_PASS') : '';
+    $opt = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC, PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => true];
+    try { $named = new PDO($dsn . ';charset=utf8mb4', $user, $pass, $opt); } catch (Throwable $e) { return [null, null, 'Cannot connect: ' . $e->getMessage(), null]; }
+    $nameNow = $named->query('SELECT DATABASE()')->fetchColumn();
+    if (dsnGuard('mysql:dbname=' . $nameNow) !== null) return [null, null, "Connected database \"$nameNow\" failed the guard.", null];
+
+    $scratch = 'hyro_scratch_' . bin2hex(random_bytes(4)) . '_test';
+    $shape = $scratch . '_shape_test';
+    $made = [];
+    $cleanup = function () use ($named, &$made) {
+        foreach (array_reverse($made) as $n) { try { $named->exec("DROP DATABASE IF EXISTS `$n`"); } catch (Throwable $e) { fwrite(STDERR, "Could not drop scratch database $n: " . $e->getMessage() . "\n"); } }
+        $made = [];
+    };
+    register_shutdown_function($cleanup);
+    try {
+        foreach ([$scratch, $shape] as $n) {
+            $named->exec("CREATE DATABASE `$n` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci");
+            $made[] = $n;
+        }
+        // Real trades table structure of the named database, copied into a scratch database (structure only, no rows).
+        $hasTrades = $named->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='trades'")->fetchColumn() > 0;
+        if ($hasTrades) $named->exec("CREATE TABLE `$shape`.trades LIKE trades");
+        $dsnScratch = preg_replace('/(^|;)dbname=[^;]*/i', '$1dbname=' . $scratch, $dsn);
+        $db = new PDO($dsnScratch . ';charset=utf8mb4', $user, $pass, $opt);
+        $db->exec("SET SESSION sql_mode=CONCAT(@@sql_mode, ',STRICT_ALL_TABLES')");
+        $dsnShape = preg_replace('/(^|;)dbname=[^;]*/i', '$1dbname=' . $shape, $dsn);
+        $dbShape = $hasTrades ? new PDO($dsnShape . ';charset=utf8mb4', $user, $pass, $opt) : null;
+    } catch (Throwable $e) {
+        $cleanup();
+        return [null, null, 'Could not create scratch databases (needs CREATE/DROP on hyro_scratch_*): ' . $e->getMessage(), null];
+    }
+    return [$db, $cleanup, null, ['named' => $nameNow, 'shape' => $dbShape, 'scratch' => $scratch]];
+}
+
+$dsnEnv = getenv('HYRO_TEST_DSN');
+$dsnInfo = null;
+if ($dsnEnv !== false && $dsnEnv !== '') {
+    [$db, $cleanup, $why, $dsnInfo] = connectViaDsn($dsnEnv);
+    if (!$db) { fwrite(STDERR, "HYRO_TEST_DSN mode refused/failed: $why\n(dsn guard tests: $pass passed, $fail failed)\n"); exit(2); }
+} else {
+    [$db, $cleanup, $why] = startTestDb();
+    if (!$db) {
+        fwrite(STDOUT, "DB-backed tests SKIPPED ($why).\nhyro_import_controller_test.php: $pass passed, $fail failed (static checks only)\n");
+        exit($fail ? 1 : 0);
+    }
 }
 
 $ENG = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci';
@@ -112,6 +189,19 @@ $cols = array_column($db->query("SHOW COLUMNS FROM trades")->fetchAll(), 'Field'
 check('real migration applied: external_source and external_id exist', [in_array('external_source', $cols, true), in_array('external_id', $cols, true)], [true, true]);
 $idx = $db->query("SHOW INDEX FROM trades WHERE Key_name='uq_trades_external'")->fetchAll();
 check('real migration applied: unique index on (challenge_id, external_source, external_id)', [count($idx), (int) ($idx[0]['Non_unique'] ?? 1)], [3, 0]);
+$fidx = $db->query("SHOW INDEX FROM trades WHERE Key_name='idx_trades_external_fingerprint'")->fetchAll();
+check('real migration applied: fingerprint column and a NON-unique index on it', [in_array('external_fingerprint', $cols, true), count($fidx), (int) ($fidx[0]['Non_unique'] ?? 0)], [true, 3, 1]);
+if ($dsnInfo && $dsnInfo['shape']) {
+    $sdb = $dsnInfo['shape'];
+    try { $sdb->exec(file_get_contents(__DIR__ . '/../migrations/2026_12_18_0001_add_trades_external_id.sql')); }
+    catch (Throwable $e) { check('structure copy: migration applies (error: ' . $e->getMessage() . ')', 'failed', 'applied'); }
+    $sc = array_column($sdb->query('SHOW COLUMNS FROM trades')->fetchAll(), 'Field');
+    $si = array_column($sdb->query('SHOW INDEX FROM trades')->fetchAll(), 'Key_name');
+    check('structure copy of the named database trades table: migration applies cleanly', [in_array('external_source', $sc, true), in_array('external_id', $sc, true), in_array('external_fingerprint', $sc, true), in_array('uq_trades_external', $si, true), in_array('idx_trades_external_fingerprint', $si, true)], [true, true, true, true, true]);
+    check('structure copy: re-running the migration is refused (columns exist), so it cannot silently run twice', (function () use ($sdb) { try { $sdb->exec(file_get_contents(__DIR__ . '/../migrations/2026_12_18_0001_add_trades_external_id.sql')); return 'ran'; } catch (Throwable $e) { return 'refused'; } })(), 'refused');
+} elseif ($dsnInfo) {
+    fwrite(STDOUT, "note: named database has no trades table; structure-copy migration check skipped\n");
+}
 
 $NOW = new DateTimeImmutable('2026-12-18 12:00:00', new DateTimeZone('UTC'));
 $KEY = '382b05b9-fc30-4997-b40f-28a3bb60981d';
@@ -145,7 +235,6 @@ function manual(PDO $db, array $o): void {
 }
 function seed(PDO $db): void {
     foreach (['trade_variables', 'trade_journal', 'trades', 'risk_ladder_tiers', 'challenges'] as $t) $db->exec("DELETE FROM $t");
-    $db->exec("DROP TRIGGER IF EXISTS fail_insert");
     $ins = $db->prepare('INSERT INTO challenges (id, user_id, name, prop_firm, challenge_phase, starting_balance, max_drawdown_pct, daily_loss_limit, risk_per_trade_pct) VALUES (?,?,?,?,?,?,?,?,?)');
     $ins->execute([7, 1, 'hyro - buy my First Land', 'HyroTrader', 'Phase 1', 5000, 5, 150, 1]);
     $ins->execute([8, 2, 'Someone else', 'HyroTrader', 'Phase 1', 5000, 5, 150, 1]);
@@ -322,8 +411,8 @@ check('contested: one matched, the other inserted as new', [$c['matched'], $c['i
 
 // ============ 10. rollback on failure ============
 seed($db);
-$db->exec("CREATE TRIGGER fail_insert BEFORE INSERT ON trades FOR EACH ROW BEGIN IF NEW.pair='FAILUSDT' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced failure'; END IF; END");
-$failTH = "$TH_HEAD 17 Dec, 12:30 SOLUSDT Short 41.5 \$55.610 \$56.800 -22.15% -\$51.11 17 Dec, 13:00 FAILUSDT Long 1 \$10.000 \$11.000 10.00% \$1.00";
+$longSym = 'FAILFAILFAILFAILFAILFAILFAILUSDT'; // 32 chars, pair column is 30: a real insert error without a trigger
+$failTH = "$TH_HEAD 17 Dec, 12:30 SOLUSDT Short 41.5 \$55.610 \$56.800 -22.15% -\$51.11 17 Dec, 13:00 $longSym Long 1 \$10.000 \$11.000 10.00% \$1.00";
 $failReq = ['trade_history' => $failTH, 'order_history' => '', 'details' => '', 'positions' => ''];
 $p = ctl($db, 1)->handlePreview(req($failReq), $NOW);
 $fk1 = $p['rows'][0]['key']; $fk2 = $p['rows'][1]['key'];
@@ -332,11 +421,10 @@ try {
     ctl($db, 1)->handleConfirm(req($failReq + ['decisions' => [$fk1 => ['action' => 'match', 'trade_id' => 326], $fk2 => ['action' => 'insert']]]), $NOW);
     check('rollback: should throw', 'no exception', 'exception');
 } catch (HyroImportException $e) {
-    check('rollback: message says nothing was written and names the failing row', [str_contains($e->getMessage(), 'nothing was written'), str_contains($e->getMessage(), 'FAILUSDT'), str_contains($e->getMessage(), 'forced failure')], [true, true, true]);
+    check('rollback: message says nothing was written and names the failing row', [str_contains($e->getMessage(), 'nothing was written'), str_contains($e->getMessage(), $longSym), stripos($e->getMessage(), 'too long') !== false], [true, true, true]);
 }
 check('rollback: the earlier matched row was rolled back, database identical', sigAll($db), $before);
 check('rollback: connection is no longer inside a transaction', $db->inTransaction(), false);
-$db->exec('DROP TRIGGER fail_insert');
 
 // ============ 11. flagged rows and the sign guard ============
 seed($db);
@@ -438,7 +526,7 @@ $ins = $db->query("SELECT * FROM trades WHERE pair='ETHUSDT'")->fetch();
 check('insert stores the fingerprint', $ins['external_fingerprint'], rowOf($pe)['fingerprint']);
 
 // ---- done
-fwrite(STDOUT, "hyro_import_controller_test.php: $pass passed, $fail failed (throwaway MariaDB " . $db->query('SELECT VERSION()')->fetchColumn() . ")\n");
+fwrite(STDOUT, "hyro_import_controller_test.php: $pass passed, $fail failed (" . ($dsnInfo ? 'HYRO_TEST_DSN mode, scratch databases on the server of "' . $dsnInfo['named'] . '", server ' : 'throwaway MariaDB ') . $db->query('SELECT VERSION()')->fetchColumn() . ")\n");
 $db = null;
 $cleanup();
 exit($fail ? 1 : 0);

@@ -1,4 +1,4 @@
-﻿includes/config.php
-media/uploads/
+app/includes/config.php
+app/media/uploads/
 Thumbs.db
 desktop.ini

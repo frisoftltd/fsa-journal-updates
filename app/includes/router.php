@@ -46,6 +46,9 @@ $routes = [
     // Bitfunded paste importer (v3.14.0)
     'preview_bitfunded_import' => ['BitfundedImportController', 'preview'],
     'confirm_bitfunded_import' => ['BitfundedImportController', 'confirm'],
+    // Hyro paste importer
+    'preview_hyro_import'   => ['HyroImportController', 'preview'],
+    'confirm_hyro_import'   => ['HyroImportController', 'confirm'],
     // Strategy
     'get_strategy_trades'   => ['StrategyController', 'getAll'],
     'get_strategy_stats'    => ['StrategyController', 'getStats'],

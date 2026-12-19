@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-10 (v3.39.0 — safe user delete, read-only View as user, admin sidebar cleanup)
+**Last Updated:** 2026-12-19 (v3.40.0 — HyroTrader paste importer)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.39.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.40.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -1078,6 +1078,20 @@ boundaries. **Could not test the real SMTP send or anything against a real MySQL
 live check (a reset email to a real inbox, then the full flow) is the real verification this
 needs. `php -l` clean on every changed/new file.
 
+### HyroTrader paste importer (v3.40.0)
+
+Hyro publishes no API (docs checked 2026-12-18), so this is a manual paste importer modelled on the Bitfunded one, fully separate from it: `includes/hyro_parser.php` (pure functions, no DB), `HyroImportController` (`preview_hyro_import`, `confirm_hyro_import`), `pages/hyroimport.php` + `js/hyroimport.js` (sidebar: Tools → Hyro Import). Bitfunded pastes are rejected with an explanation, and a Hyro paste is rejected by the Bitfunded importer's own checks. Inputs: Trade History (required), Order History, trade Details panel (optional), Positions (ignored, only counts the open positions it skips).
+
+**Matching** (preview never writes; confirm re-parses the paste server-side and ignores any posted trade value — only `challenge_id`, `source_tz`, the pasted text and per-row decisions `match`/`insert`/`skip` are accepted). A pasted trade is first looked up by `external_id`, then by `external_fingerprint` (symbol, side, qty, entry, close price, close minute in UTC — identical with or without the Details panel). A fingerprint hit on a synthetic id is "already imported", and its `external_id` is upgraded to the real closing order ID when the new paste has one; several rows sharing a fingerprint show as `possible_duplicate` (skip or insert only, never merged); two different real order IDs are two trades. Otherwise candidates are the user's open manual rows in that challenge with the same pair and direction, entry within ±0.1%, no exit price, no `external_id`, and `trade_date` on or before the Kigali close date. One candidate is pre-selected, several mean the user chooses, none means insert-as-new or skip. A candidate row cannot be claimed twice, and rows with no entry price are listed as unmatchable, never guessed.
+
+**Writes.** A match writes only `exit_price`, `lot_size`, `pnl`, `fees`, `funding` (display, sign-flipped: Hyro's +0.14 received is stored as -0.14), `net_pnl` (Hyro's stated net, reconciled to 0.02), `time_in`/`time_out` (UTC), `exit_reason`, `result`, `external_*`, `source='import'`, plus R/risk fields derived from the stop already on the row. It never touches `stop_loss`, `take_profit`, `strategy_id`, notes, journal, screenshots, `entry_price` or `trade_date`. A new insert uses the Kigali open date as `trade_date` and leaves stop/target NULL. `challenges.funding_adjustment` is never written. One transaction per confirm, all-or-nothing, with the failing row named; re-running a paste is a no-op. The Bitfunded sign guard (Loss with positive net) is applied and blocks both match and insert.
+
+**Timezone.** Hyro's terminal shows Kigali time. A per-import source zone (default `Africa/Kigali`) converts the pasted times and they are stored in UTC, because the Report Card and backtests treat stored times as UTC. The preview shows both.
+
+**Migration `2026_12_18_0001_add_trades_external_id.sql`** (single `ALTER TABLE`, MySQL 8.4 safe): `external_source`, `external_id`, `external_fingerprint` (all NULL for existing rows), `UNIQUE (challenge_id, external_source, external_id)` and a non-unique fingerprint index. The app code ships without needing it for any other page; only the Hyro importer needs it. Rollback SQL is in the migration's header comment — dropping the columns discards the identity of already-imported trades, so prefer rolling back only the code.
+
+**Tests:** `php app/tests/hyro_parser_test.php` (132, no DB), `php app/tests/hyro_import_controller_test.php` (158 against a throwaway MariaDB it starts and deletes; `HYRO_TEST_DSN` runs it on a named `*check`/`*test` MySQL database using scratch databases only), `node tools/ui-harness/drive-hyro-import.mjs` (38, replays real controller output). **Not verified:** the Details-panel fixture is a screenshot transcription (raw clipboard text never seen); the "manual close" exit-reason inference has only a synthetic test; no run against a real MySQL 8.4 server or live data yet. **Known harness gap:** 13 of the 16 browser drivers have been broken since v3.36.0 (the harness stub config no longer matches `index.php`'s `enforceActiveSession()`/`impersonationState($_SESSION)`), so no browser test loads the real shell; tracked as separate work.
+
 ### Safe delete and View as user (v3.39.0)
 
 Admin pages no longer link into the trader app (no Back to App; Profile is an admin-side read-only page). **Delete** works only for `pending`/`rejected`, non-admin, non-self users, and only when they own no data: inside a transaction `AdminController::deleteOne()` finds every table with a `user_id` column or a foreign key to `users.id` from `information_schema` (excluding `users` and `admin_audit_log`), counts rows, and refuses with the table names if any exist; it also refuses until migration `2026_12_11_0001` has dropped `fk_aal_target` (the cascade that would erase audit rows about a deleted user) and added `admin_audit_log.target_username/target_email`. Each deletion writes one `delete_user` row with that snapshot, then removes `media/uploads/<id>/`. Bulk delete (Rejected tab) reports skipped users with the reason. Tables that reference a user without a `user_id` column or a real foreign key cannot be discovered.
@@ -1253,6 +1267,7 @@ fundedcontrol.com/
 │   ├── emotion_states.php         ← Emotional state taxonomy (9 codes)
 │   ├── journal_taxonomy.php       ← Trade journal action/exit-type codes
 │   ├── bitfunded_parser.php       ← Bitfunded paste-import parsing (self-tested)
+│   ├── hyro_parser.php            ← HyroTrader paste-import parsing (pure, no DB; tests/hyro_parser_test.php)
 │   ├── bybit_client.php           ← Bybit kline client (self-tested)
 │   ├── backtest_engine.php        ← Pure fill/P&L/drawdown math (self-tested)
 │   └── controllers/               ← One class per feature domain
@@ -1271,7 +1286,7 @@ fundedcontrol.com/
 Current controllers include `ProfileController`, `ChallengeController`,
 `TradeController`, `StatsController`, `AlertController`, `CalculatorController`,
 `PairController`, `ImportController`, `StrategyController`, `StrategyBuilderController`,
-`ReviewController`, `ReviewEngineController`, `BitfundedImportController`,
+`ReviewController`, `ReviewEngineController`, `BitfundedImportController`, `HyroImportController`,
 `ReportCardController`, `ReportCardAiController`, `BacktestController`,
 `BacktestDrawingController`, `Gate1SettingsController`, `ChartController`,
 `OnboardingController`, `AdminController`.
@@ -1332,7 +1347,7 @@ trades: id, user_id, challenge_id, trade_date, session, time_in, time_out, pair,
   fees, pnl, net_pnl, r_multiple, result, confidence, exec_score, fib_level, fsa_rules,
   notes, screenshot, screenshots (JSON, up to 4), strategy_id, emotion_tag, setup_grade,
   note_saw, note_why, note_unsure (legacy, superseded by trade_journal), source
-  ('manual'|'import'), r_multiple_source ('recorded'|'estimated'), exit_reason,
+  ('manual'|'import'), external_source, external_id, external_fingerprint (v3.40.0), r_multiple_source ('recorded'|'estimated'), exit_reason,
   balance_at_entry, planned_risk_pct, actual_risk_pct, risk_deviation_pct, clean_rep,
   balance_at_day_start, target_r, exit_quality, planned_margin, funding, leverage
   -- entry_price/exit_price/stop_loss/take_profit are DECIMAL(20,12) (v3.27.1; range
@@ -1530,7 +1545,7 @@ File uploads go through `fetch()` directly with `FormData`.
 | Stats / Alerts | `get_stats`, `get_alerts` |
 | Calculator | `calculate_risk` (legacy, unused by current UI), `size_preview`, `auto_risk_preview`, `get_risk_status` |
 | Pairs | `get_pairs`, `add_pair`, `delete_pair` |
-| Import | `import_trades` (Excel, max 500), Bitfunded paste import via `BitfundedImportController` |
+| Import | `import_trades` (Excel, max 500), Bitfunded paste import via `BitfundedImportController`, `preview_hyro_import`/`confirm_hyro_import` via `HyroImportController` (v3.40.0) |
 | Strategy | `get_strategy_trades`, `get_strategy_stats`, `add_strategy_trade`, `delete_strategy_trade` |
 | Reviews | `get_reviews`, `save_review` (legacy); `ReviewEngineController` for the generated insights feed |
 | Report Card | `get_report_card`, `save_report_card`, `get_report_card_history`, block/template/mantra/ticker CRUD, `run_ai_review`, `run_weekly_ai_review`, `get_ai_reviews`, `acknowledge_ai_finding` |
@@ -1762,7 +1777,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.39.0
+Current Version: v3.40.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

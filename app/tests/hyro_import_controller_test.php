@@ -100,12 +100,14 @@ function dsnGuard(string $dsn): ?string {
     $name = $kv['dbname'] ?? '';
     if ($name === '') return 'DSN must name a database (dbname=...).';
     if (strtolower($name) === 'fundedcontrol') return 'Refusing: "fundedcontrol" is the live database.';
-    if (!preg_match('/_(check|test)$/', $name)) return "Refusing: database \"$name\" does not end in _check or _test.";
+    if (!preg_match('/(check|test)$/', $name)) return "Refusing: database \"$name\" does not end in check or test.";
     if (!preg_match('/^[A-Za-z0-9_]+$/', $name)) return 'Refusing: database name has unexpected characters.';
     return null;
 }
 foreach ([
     ['mysql:host=127.0.0.1;dbname=fc_hyro_check', null], ['mysql:host=127.0.0.1;port=3306;dbname=fc_hyro_test', null],
+    ['mysql:host=127.0.0.1;dbname=fchyrocheck', null], ['mysql:host=127.0.0.1;dbname=fchyrotest', null], ['mysql:host=127.0.0.1;dbname=fundedcontrolcheck', null],
+    ['mysql:host=127.0.0.1;dbname=fundedcheckmate', 'does not end'], ['mysql:host=127.0.0.1;dbname=checkpoint', 'does not end'],
     ['mysql:host=127.0.0.1;dbname=fundedcontrol', 'live'], ['mysql:host=127.0.0.1;dbname=FundedControl', 'live'],
     ['mysql:host=127.0.0.1;dbname=fc_hyro', 'does not end'], ['mysql:host=127.0.0.1;dbname=fc_check_backup', 'does not end'],
     ['mysql:host=127.0.0.1', 'must name'], ['mysql:host=127.0.0.1;dbname=', 'must name'],

@@ -162,7 +162,7 @@ function showPage(id, param) {
     if(pg) pg.classList.add('active');
     const lnk = document.querySelector(`[data-page="${id}"]`);
     if(lnk) lnk.classList.add('active');
-    const titles={dashboard:'Dashboard',trades:'Trade Log',reportcard:'Report Card',stats:'Statistics',backtest:'Backtesting','backtest-results':'Backtest Results','saved-backtests':'Saved Backtests',review:'Review',strategy:'Strategy Tester',strategies:'Strategy Lab',leaderboard:'Leaderboard',calculator:'Risk Calculator',profile:'Profile Settings',challenges:'Challenges',bfimport:'Import'};
+    const titles={dashboard:'Dashboard',trades:'Trade Log',reportcard:'Report Card',stats:'Statistics',backtest:'Backtesting','backtest-results':'Backtest Results','saved-backtests':'Saved Backtests',review:'Review',strategy:'Strategy Tester',strategies:'Strategy Lab',leaderboard:'Leaderboard',calculator:'Risk Calculator',profile:'Profile Settings',challenges:'Challenges',bfimport:'Import',hyroimport:'Hyro Import'};
     document.querySelector('.topbar h2').textContent = titles[id]||id;
     document.querySelector('.sidebar').classList.remove('open');
     // v3.20.1 — body.backtest-active (dark topbar, full-bleed .main, no page padding —
@@ -188,6 +188,7 @@ function showPage(id, param) {
     if(id==='profile') loadProfile();
     if(id==='challenges') loadChallenges();
     if(id==='bfimport') loadBfImport();
+    if(id==='hyroimport') loadHyroImport();
 }
 
 // ── URL-BASED PAGE PERSISTENCE (v3.20.11) ─────────────────

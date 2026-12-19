@@ -117,6 +117,7 @@ function returnToAdmin(){
     <a href="#" data-page="saved-backtests" class="nav-sub" onclick="showPage('saved-backtests');return false;"><span class="icon" style="font-size:12px">📂</span><span class="nav-label">Saved Backtests</span></a>
     <div class="nav-section">Tools</div>
     <a href="#" data-page="bfimport" onclick="showPage('bfimport');return false;"><span class="icon">📥</span><span class="nav-label">Import</span></a>
+    <a href="#" data-page="hyroimport" class="nav-sub" onclick="showPage('hyroimport');return false;"><span class="icon" style="font-size:12px">📥</span><span class="nav-label">Hyro Import</span></a>
     <a href="#" data-page="calculator" onclick="showPage('calculator');return false;"><span class="icon">🧮</span><span class="nav-label">Risk Calculator</span></a>
     <a href="#" data-page="strategy" onclick="showPage('strategy');return false;"><span class="icon">🧪</span><span class="nav-label">Strategy Tester</span></a>
     <a href="#" data-page="strategies" onclick="showPage('strategies');return false;"><span class="icon">🧩</span><span class="nav-label">Strategies</span></a>
@@ -173,7 +174,7 @@ function returnToAdmin(){
 
   <?php
   // ── Load each page from its own file ──
-  $pages = ['dashboard','trades','reportcard','stats','backtest','backtest-results','saved-backtests','bfimport','calculator','strategy','strategies','leaderboard','review','profile','challenges'];
+  $pages = ['dashboard','trades','reportcard','stats','backtest','backtest-results','saved-backtests','bfimport','hyroimport','calculator','strategy','strategies','leaderboard','review','profile','challenges'];
   foreach ($pages as $p) {
       include "pages/{$p}.php";
   }
@@ -221,7 +222,7 @@ document.querySelectorAll('.modal-overlay').forEach(el=>{
 <?php foreach ([
     'app', 'dashboard', 'trades', 'report-card', 'stats', 'chart', 'structure-gate1', 'backtest',
     'backtest-drawings', 'backtest-results', 'saved-backtests', 'calculator', 'strategy', 'strategies',
-    'leaderboard', 'review', 'profile', 'challenges', 'import', 'bfimport',
+    'leaderboard', 'review', 'profile', 'challenges', 'import', 'bfimport', 'hyroimport',
 ] as $__jsModule): ?>
 <script src="js/<?= $__jsModule ?>.js?v=<?= urlencode($__assetVer) ?>"></script>
 <?php endforeach; ?>

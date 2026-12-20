@@ -160,7 +160,7 @@ function runUpdater(int $isAdmin, string $method, string $ctype, string $action)
     putenv("T_ADMIN=$isAdmin"); putenv("T_ACTION=$action"); putenv("T_METHOD=$method"); putenv("T_CTYPE=$ctype");
     $t = sys_get_temp_dir() . '/fc-upd-gate-' . uniqid();
     mkdir("$t/includes", 0755, true);
-    foreach (['updater.php' => 'updater.php', 'includes/helpers.php' => 'includes/helpers.php', 'includes/updater_core.php' => 'includes/updater_core.php'] as $f) copy("$app/$f", "$t/$f");
+    foreach (['updater.php' => 'updater.php', 'includes/helpers.php' => 'includes/helpers.php', 'includes/screenshots.php' => 'includes/screenshots.php', 'includes/updater_core.php' => 'includes/updater_core.php'] as $f) copy("$app/$f", "$t/$f");
     file_put_contents("$t/includes/config.php", '<?php function requireLogin(){} function uid(){return 1;} function currentUser(){return ["username"=>"t"];}
 class FS { function execute($p=[]){return true;} function fetchColumn(){return (int) getenv("T_ADMIN");} }
 class FD { function prepare($s){return new FS;} } function getDB(){return new FD;}');

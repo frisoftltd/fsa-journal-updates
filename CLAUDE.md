@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-19 (v3.40.0 — HyroTrader paste importer)
+**Last Updated:** 2026-12-20 (v3.41.0 — trade screenshots merge, Middle label, 6 slots)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.40.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.41.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -1078,6 +1078,19 @@ boundaries. **Could not test the real SMTP send or anything against a real MySQL
 live check (a reset email to a real inbox, then the full flow) is the real verification this
 needs. `php -l` clean on every changed/new file.
 
+### Trade screenshots: merge, Middle label, 6 slots (v3.41.0)
+
+Before this release `update_trade` treated any new upload as the whole set: `saveTrade()` saved only the new images and overwrote `trades.screenshots`, so uploading one image dropped the others (the old files stayed on disk, orphaned). Now `includes/screenshots.php` (pure, no DB) owns the rules and `TradeController::planScreenshots()` applies them:
+
+- **Single source:** `SCREENSHOT_MAX` (6), `SCREENSHOT_MAX_BYTES` (1MB) and `screenshotLabels()` (`4H`, `1H`, `15M`, `Entry`, `Middle`, `Exit`, `Other`, timeline order; the key is what is stored). `modals/trade-modal.php` builds the slots from them and publishes `window.SCREENSHOT_CONFIG`; `js/trades.js` reads that, never its own list.
+- **Merge:** the stored set is read from the database (`screenshotStored()`; a legacy `screenshot`-only row reads as one "Chart" image), never from the client. An upload replaces the image with the same label; any other label adds; `Other` always adds. Two uploads with the same non-Other label in one save, an unknown label, or a total over the cap are rejected before any file is saved or deleted. The saved order follows the label order, and only when an edit changes the images.
+- **Remove:** the trade form sends `remove_screenshots` (filenames; ignored unless on that trade). Replaced and removed files are deleted only after the `UPDATE trades` succeeds; a failed save removes the files it just wrote.
+- **No change, no write:** the screenshot columns are written only when the set changed, so saving a legacy-only trade with no files no longer nulls its image. `trades.screenshot` mirrors the first image.
+- **Display:** stored labels are escaped (`escapeHtml`) in the detail view, lightbox and edit strip. Stored labels and existing trades are not rewritten, no migration.
+- **Limits:** a 6-image save is about 6.1MB, so live needs PHP `post_max_size` of at least 7M and nginx `client_max_body_size` of at least 7m (not checkable from this repo).
+
+Tests: `php app/tests/trade_screenshots_test.php` (43, real `TradeController` in subprocesses against a fake PDO and temp upload dir), `node tools/ui-harness/drive-screenshots.mjs` (35, real modal markup and `trades.js`, stubbed API). `trade_ownership_guard.php` and `updater_core_guard.php` were updated for the new ownership query and the new helper file. **Not verified:** a real MySQL database and a real browser file picker. The manifest is cumulative back to v3.35.0 (32 files); see the manifest-union note under "version.json".
+
 ### HyroTrader paste importer (v3.40.0)
 
 Hyro publishes no API (docs checked 2026-12-18), so this is a manual paste importer modelled on the Bitfunded one, fully separate from it: `includes/hyro_parser.php` (pure functions, no DB), `HyroImportController` (`preview_hyro_import`, `confirm_hyro_import`), `pages/hyroimport.php` + `js/hyroimport.js` (sidebar: Tools → Hyro Import). Bitfunded pastes are rejected with an explanation, and a Hyro paste is rejected by the Bitfunded importer's own checks. Inputs: Trade History (required), Order History, trade Details panel (optional), Positions (ignored, only counts the open positions it skips).
@@ -1268,6 +1281,7 @@ fundedcontrol.com/
 │   ├── journal_taxonomy.php       ← Trade journal action/exit-type codes
 │   ├── bitfunded_parser.php       ← Bitfunded paste-import parsing (self-tested)
 │   ├── hyro_parser.php            ← HyroTrader paste-import parsing (pure, no DB; tests/hyro_parser_test.php)
+│   ├── screenshots.php            ← Trade screenshot labels, cap and merge rules (pure; tests/trade_screenshots_test.php)
 │   ├── bybit_client.php           ← Bybit kline client (self-tested)
 │   ├── backtest_engine.php        ← Pure fill/P&L/drawdown math (self-tested)
 │   └── controllers/               ← One class per feature domain
@@ -1345,7 +1359,7 @@ challenges: id, user_id, name, prop_firm, challenge_phase, starting_balance,
 trades: id, user_id, challenge_id, trade_date, session, time_in, time_out, pair,
   direction, entry_price, stop_loss, take_profit, exit_price, lot_size, risk_amount,
   fees, pnl, net_pnl, r_multiple, result, confidence, exec_score, fib_level, fsa_rules,
-  notes, screenshot, screenshots (JSON, up to 4), strategy_id, emotion_tag, setup_grade,
+  notes, screenshot, screenshots (JSON, up to SCREENSHOT_MAX = 6), strategy_id, emotion_tag, setup_grade,
   note_saw, note_why, note_unsure (legacy, superseded by trade_journal), source
   ('manual'|'import'), external_source, external_id, external_fingerprint (v3.40.0), r_multiple_source ('recorded'|'estimated'), exit_reason,
   balance_at_entry, planned_risk_pct, actual_risk_pct, risk_deviation_pct, clean_rep,
@@ -1777,7 +1791,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.40.0
+Current Version: v3.41.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

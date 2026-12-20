@@ -111,6 +111,7 @@ function runWorker(int $case): void {
         'trade_journal' => [['phase' => 'pre_entry', 'emotion_code' => 'settled']],
     ];
 
+    require_once __DIR__ . '/../includes/screenshots.php';
     require_once __DIR__ . '/../includes/controllers/TradeController.php';
     $ref = new ReflectionClass('TradeController');
     $instance = $ref->newInstanceWithoutConstructor();
@@ -151,10 +152,10 @@ class FakeTradeStmt {
         if (!isset($this->db->calls)) $this->db->calls = [];
         $this->db->calls[] = [$this->sql, $params];
         $this->lastFetch = null;
-        if (str_starts_with($this->sql, 'SELECT id FROM trades WHERE id=? AND user_id=?')) {
+        if (str_starts_with($this->sql, 'SELECT id, screenshot, screenshots FROM trades WHERE id=? AND user_id=?')) {
             [$id, $userId] = $params;
             $row = $this->db->trades[$id] ?? null;
-            $this->lastFetch = ($row && (int) $row['user_id'] === (int) $userId) ? ['id' => $id] : false;
+            $this->lastFetch = ($row && (int) $row['user_id'] === (int) $userId) ? ['id' => $id, 'screenshot' => null, 'screenshots' => null] : false;
         } elseif (str_starts_with($this->sql, 'SELECT result FROM trades WHERE id=? AND user_id=?')) {
             [$id, $userId] = $params;
             $row = $this->db->trades[$id] ?? null;

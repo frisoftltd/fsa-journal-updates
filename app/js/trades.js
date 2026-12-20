@@ -183,7 +183,7 @@ function viewTrade(id) {
                 <div id="slide-container">
                     ${images.map((img, idx) => `
                         <div class="slide" style="${idx > 0 ? 'display:none' : ''}" data-slide="${idx}">
-                            <div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;text-align:center">${img.label || 'Chart'}</div>
+                            <div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;text-align:center">${escapeHtml(img.label || 'Chart')}</div>
                             <img src="media/uploads/${uid}/${img.file}" style="width:100%;max-height:350px;object-fit:contain;border-radius:8px;border:1px solid var(--border);cursor:zoom-in" onclick="openLightbox(${idx})" title="Click to zoom">
                         </div>
                     `).join('')}
@@ -195,7 +195,7 @@ function viewTrade(id) {
                         <button onclick="slideNav(1)" style="background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:4px 12px;cursor:pointer;color:var(--text);font-size:16px">→</button>
                     </div>
                     <div style="display:flex;justify-content:center;gap:4px;margin-top:6px">
-                        ${images.map((img, idx) => `<button onclick="goToSlide(${idx})" style="padding:2px 8px;font-size:9px;border-radius:4px;border:1px solid var(--border);background:${idx===0?'var(--blue)':'var(--bg3)'};color:${idx===0?'#fff':'var(--text3)'};cursor:pointer;text-transform:uppercase;letter-spacing:0.5px" class="slide-tab" data-tab="${idx}">${img.label || 'Chart'}</button>`).join('')}
+                        ${images.map((img, idx) => `<button onclick="goToSlide(${idx})" style="padding:2px 8px;font-size:9px;border-radius:4px;border:1px solid var(--border);background:${idx===0?'var(--blue)':'var(--bg3)'};color:${idx===0?'#fff':'var(--text3)'};cursor:pointer;text-transform:uppercase;letter-spacing:0.5px" class="slide-tab" data-tab="${idx}">${escapeHtml(img.label || 'Chart')}</button>`).join('')}
                     </div>
                 ` : ''}
             </div>`;
@@ -309,7 +309,7 @@ function renderLightbox() {
 
     const img = imgs[idx];
     const src = `media/uploads/${uid}/${img.file}`;
-    const label = img.label || 'Chart';
+    const label = escapeHtml(img.label || 'Chart');
     const hasMultiple = imgs.length > 1;
 
     // Remove existing
@@ -330,7 +330,7 @@ function renderLightbox() {
         </div>
         ${hasMultiple ? `
             <div style="display:flex;gap:6px;margin-top:14px">
-                ${imgs.map((im, i) => `<button onclick="event.stopPropagation();lightboxGoTo(${i})" style="padding:4px 12px;font-size:10px;border-radius:6px;border:1px solid ${i===idx?'rgba(26,86,219,0.8)':'rgba(255,255,255,0.15)'};background:${i===idx?'rgba(26,86,219,0.6)':'rgba(255,255,255,0.05)'};color:#fff;cursor:pointer;text-transform:uppercase;letter-spacing:0.5px;transition:all 0.2s">${im.label||'Chart'}</button>`).join('')}
+                ${imgs.map((im, i) => `<button onclick="event.stopPropagation();lightboxGoTo(${i})" style="padding:4px 12px;font-size:10px;border-radius:6px;border:1px solid ${i===idx?'rgba(26,86,219,0.8)':'rgba(255,255,255,0.15)'};background:${i===idx?'rgba(26,86,219,0.6)':'rgba(255,255,255,0.05)'};color:#fff;cursor:pointer;text-transform:uppercase;letter-spacing:0.5px;transition:all 0.2s">${escapeHtml(im.label||'Chart')}</button>`).join('')}
             </div>
         ` : ''}
         <div style="color:#555;font-size:11px;margin-top:12px">Click image to open full size &nbsp;·&nbsp; Click background or press Esc to close${hasMultiple ? ' &nbsp;·&nbsp; ← → to navigate' : ''}</div>
@@ -377,6 +377,69 @@ function normalizeEntryPriceInput(el){
 }
 
 // ── TRADE MODAL ─────────────────────────────────────────
+// ── CHART SCREENSHOTS (labels + cap come from window.SCREENSHOT_CONFIG, set in modals/trade-modal.php) ──
+function shotCfg() { return window.SCREENSHOT_CONFIG || {max: 6, labels: {}}; }
+function shotKept() { return (window._shotExisting || []).filter(e => !window._shotRemoved.has(e.file)); }
+
+function renderScreenshotStrip() {
+    const cfg = shotCfg();
+    const imgs = window._shotExisting || [];
+    const tiles = imgs.map(img => {
+        const gone = window._shotRemoved.has(img.file);
+        const name = escapeHtml(cfg.labels[img.label] || img.label);
+        return `<div style="position:relative;opacity:${gone ? 0.4 : 1}"><img src="media/uploads/${window._shotUid}/${escapeHtml(img.file)}" style="height:60px;border-radius:6px;border:1px solid var(--border);display:block">` +
+            `<button type="button" data-file="${escapeHtml(img.file)}" onclick="toggleScreenshotRemoval(this.dataset.file)" title="${gone ? 'Undo remove' : 'Remove this screenshot on save'}" style="position:absolute;top:-6px;right:-6px;width:18px;height:18px;border-radius:50%;border:1px solid var(--border);background:var(--card);color:var(--red);cursor:pointer;font-size:12px;line-height:14px;padding:0">${gone ? '↩' : '×'}</button>` +
+            `<div style="font-size:9px;color:var(--text3);text-align:center;margin-top:2px;${gone ? 'text-decoration:line-through' : ''}">${name}</div></div>`;
+    }).join('');
+    document.getElementById('screenshot-current').innerHTML =
+        (imgs.length ? '<div style="font-size:10px;color:var(--text3);margin-bottom:4px;text-transform:uppercase;letter-spacing:1px">Current Screenshots</div><div style="display:flex;gap:8px;flex-wrap:wrap">' + tiles + '</div>' : '') +
+        `<div style="font-size:11px;color:var(--text3);margin-top:6px">New images are added. Uploading to a label that already has an image replaces it ("Other" always adds). Up to ${cfg.max} per trade. × removes one when you save.</div>`;
+    updateScreenshotHints();
+}
+
+function toggleScreenshotRemoval(file) {
+    if (window._shotRemoved.has(file)) window._shotRemoved.delete(file); else window._shotRemoved.add(file);
+    renderScreenshotStrip();
+}
+
+// Per-slot note: replaces an existing label, adds a new image, or clashes with another slot.
+function updateScreenshotHints() {
+    const cfg = shotCfg(), kept = shotKept(), used = {};
+    for (let i = 1; i <= cfg.max; i++) {
+        const inp = document.getElementById('f-screenshot_' + i), sel = document.getElementById('f-label_' + i), hint = document.getElementById('preview-' + i);
+        if (!hint) continue;
+        if (!inp || !inp.files.length) { hint.textContent = ''; continue; }
+        const lbl = sel.value, name = cfg.labels[lbl] || lbl;
+        let msg, color = 'var(--text3)';
+        if (lbl !== 'Other' && used[lbl]) { msg = `Same label as slot ${used[lbl]}. Pick another label.`; color = 'var(--red)'; }
+        else {
+            if (lbl !== 'Other') used[lbl] = i;
+            if (lbl !== 'Other' && kept.some(e => e.label === lbl)) { msg = `Replaces the current "${name}" image.`; color = 'var(--orange)'; }
+            else msg = 'Adds a new image.';
+        }
+        hint.style.color = color; hint.textContent = msg;
+    }
+}
+
+// Returns a message when this save would break the label or cap rules, else null.
+function screenshotPreSaveError() {
+    const cfg = shotCfg(), seen = {};
+    let total = shotKept().length;
+    const kept = shotKept().map(e => e.label);
+    for (let i = 1; i <= cfg.max; i++) {
+        const inp = document.getElementById('f-screenshot_' + i);
+        if (!inp || !inp.files.length) continue;
+        const lbl = document.getElementById('f-label_' + i).value;
+        if (lbl !== 'Other') {
+            if (seen[lbl]) return `Two uploads use the label "${cfg.labels[lbl] || lbl}". Pick a different label for one.`;
+            seen[lbl] = true;
+            if (kept.includes(lbl)) continue;
+        }
+        total++;
+    }
+    return total > cfg.max ? `A trade can hold at most ${cfg.max} screenshots; this save would leave ${total}. Remove some with × first.` : null;
+}
+
 function openTradeModal(data=null) {
     // v3.17.1 — the STOP gate applies only to registering a NEW trade; editing an
     // existing one (data present — check-ins, planned_margin, notes, closing) is always
@@ -389,6 +452,8 @@ function openTradeModal(data=null) {
     document.getElementById('trade-form').reset();
     document.getElementById('trade-id').value=data?.id||'';
     document.getElementById('screenshot-current').innerHTML='';
+    window._shotExisting = []; window._shotRemoved = new Set();
+    window._shotUid = currentUser?.id || data?.user_id || 1;
     // v3.16.4: this button previously always read "Save Trade" regardless of whether an
     // existing trade was being edited — a real bug, not cosmetic, since it gave no signal
     // that reopening trade 123 and clicking it would update that row rather than create
@@ -396,7 +461,7 @@ function openTradeModal(data=null) {
     const saveBtn = document.getElementById('save-trade-btn');
     if (saveBtn) saveBtn.textContent = data ? 'Update Trade' : 'Save Trade';
     // Clear file inputs
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= shotCfg().max; i++) {
         const inp = document.getElementById('f-screenshot_' + i);
         if (inp) inp.value = '';
         const prev = document.getElementById('preview-' + i);
@@ -410,18 +475,9 @@ function openTradeModal(data=null) {
         const fields=['trade_date','session','pair','direction','stop_loss','take_profit','result','exec_score','notes','planned_margin','entry_price'];
         fields.forEach(k=>{ const el=document.getElementById('f-'+k); if(el&&data[k]!==null&&data[k]!==undefined) el.value=data[k]; });
         selectGrade(data.setup_grade||null);
-        // Show existing screenshots
-        const images = data.screenshots_data || [];
-        if (images.length > 0) {
-            const uid = currentUser?.id || data.user_id || 1;
-            document.getElementById('screenshot-current').innerHTML = '<div style="font-size:10px;color:var(--text3);margin-bottom:4px;text-transform:uppercase;letter-spacing:1px">Current Screenshots</div>' +
-                '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-                images.map(img => `<div style="position:relative"><img src="media/uploads/${uid}/${img.file}" style="height:60px;border-radius:6px;border:1px solid var(--border)"><div style="font-size:9px;color:var(--text3);text-align:center;margin-top:2px">${img.label}</div></div>`).join('') +
-                '</div><div style="font-size:11px;color:var(--text3);margin-top:6px">Upload new images to replace, or leave empty to keep current.</div>';
-        } else if (data.screenshot) {
-            const uid = currentUser?.id || data.user_id || 1;
-            document.getElementById('screenshot-current').innerHTML=`<img src="media/uploads/${uid}/${data.screenshot}" style="max-width:100%;max-height:80px;border-radius:6px;margin-top:6px">`;
-        }
+        window._shotExisting = (data.screenshots_data && data.screenshots_data.length) ? data.screenshots_data
+            : (data.screenshot ? [{file: data.screenshot, label: 'Chart'}] : []);
+        renderScreenshotStrip();
     } else {
         const today=new Date().toISOString().split('T')[0];
         document.getElementById('f-trade_date').value=today;
@@ -972,8 +1028,11 @@ async function saveTrade() {
     // preview/reconciliation step instead, against real broker data rather than
     // hand-typed prices.
 
+    const shotErr = screenshotPreSaveError();
+    if (shotErr) { toast(shotErr, 'error'); return; }
+
     // ── File size validation (1MB per image) ──
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= shotCfg().max; i++) {
         const inp = document.getElementById('f-screenshot_' + i);
         if (inp && inp.files.length > 0) {
             if (inp.files[0].size > 1048576) {
@@ -985,7 +1044,7 @@ async function saveTrade() {
 
     // ── Check if any files are attached ──
     let hasFiles = false;
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= shotCfg().max; i++) {
         const inp = document.getElementById('f-screenshot_' + i);
         if (inp && inp.files.length > 0) { hasFiles = true; break; }
     }
@@ -995,10 +1054,7 @@ async function saveTrade() {
         // Use FormData for file uploads
         const fd = new FormData(form);
         if(id) fd.set('id',id);
-        if (id) {
-            const t = allTrades.find(t => t.id == id);
-            if (t && t.screenshots) fd.set('existing_screenshots', t.screenshots);
-        }
+        fd.set('remove_screenshots', JSON.stringify([...window._shotRemoved]));
         fd.set('trade_variables', JSON.stringify(collectTradeVariables()));
         fd.set('trade_journal', JSON.stringify(collectTradeJournal()));
         const resp = await fetch(`${API}?action=${id?'update_trade':'add_trade'}`,{method:'POST',body:fd});
@@ -1014,11 +1070,10 @@ async function saveTrade() {
         data.trade_journal = collectTradeJournal();
         if(id) {
             data.id=id;
-            const t = allTrades.find(t => t.id == id);
-            if (t && t.screenshots) data.existing_screenshots = t.screenshots;
+            data.remove_screenshots = [...window._shotRemoved];
         }
         // Pass labels even without files
-        for (let i = 1; i <= 4; i++) {
+        for (let i = 1; i <= shotCfg().max; i++) {
             const lbl = document.getElementById('f-label_' + i);
             if (lbl) data['label_' + i] = lbl.value;
         }

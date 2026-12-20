@@ -4,6 +4,8 @@
  * Used by all controllers. Never put business logic here.
  */
 
+require_once __DIR__ . '/screenshots.php';
+
 /**
  * CSRF Protection — validates Origin/Referer on form POSTs
  */

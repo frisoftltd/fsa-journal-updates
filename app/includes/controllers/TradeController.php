@@ -10,6 +10,8 @@ require_once __DIR__ . '/../journal_taxonomy.php';
 class TradeController {
     private $db;
     private $uid;
+    private $newShotFiles = [];
+    private $shotMover = 'move_uploaded_file';
 
     public function __construct() {
         $this->db = getDB();
@@ -193,25 +195,6 @@ class TradeController {
             jsonError('Entry price must be a positive number, or left blank until the fill lands.');
         }
 
-        // Handle multiple screenshots (up to 4, max 1MB each)
-        $screenshotsJson = null;
-        $singleScreenshot = null;
-        $newImages = $this->handleMultipleScreenshots($d);
-
-        if ($newImages !== null) {
-            // New images uploaded
-            $screenshotsJson = json_encode($newImages);
-            $singleScreenshot = !empty($newImages) ? $newImages[0]['file'] : null;
-        } elseif ($isUpdate) {
-            // Keep existing screenshots if no new ones uploaded
-            $existingData = $d['existing_screenshots'] ?? null;
-            if ($existingData) {
-                $screenshotsJson = $existingData;
-                $existing = json_decode($existingData, true);
-                $singleScreenshot = !empty($existing) ? $existing[0]['file'] : null;
-            }
-        }
-
         // v3.17.0 — planned_margin joins this list as an ordinary pre-entry field, exactly
         // like stop_loss/take_profit: the Auto Risk Calculator's margin output carries
         // into this form and rides through add/update the same way. count($cols) below
@@ -244,21 +227,28 @@ class TradeController {
                 // (e.g. ChallengeController::update()) — fail loudly here, before anything
                 // is touched, rather than silently no-op the main UPDATE and still let a
                 // caller write into another user's trade's side tables.
-                $owns = $this->db->prepare("SELECT id FROM trades WHERE id=? AND user_id=?");
+                $owns = $this->db->prepare("SELECT id, screenshot, screenshots FROM trades WHERE id=? AND user_id=?");
                 $owns->execute([$trade_id, $this->uid]);
-                if (!$owns->fetch()) jsonError('Trade not found.');
+                $ownedRow = $owns->fetch();
+                if (!$ownedRow) jsonError('Trade not found.');
+                $shots = $this->planScreenshots($d, $ownedRow);
                 $update_vals = array_map(fn($k) => ($d[$k] ?? null) ?: null, $cols);
-                $update_vals[] = $singleScreenshot;
-                $update_vals[] = $screenshotsJson;
+                $sets = implode(',', array_map(fn($c) => "$c=?", $cols));
+                if ($shots['changed']) {
+                    $sets .= ",screenshot=?,screenshots=?";
+                    $update_vals[] = $shots['single'];
+                    $update_vals[] = $shots['json'];
+                }
                 $update_vals[] = $trade_id;
                 $update_vals[] = $this->uid;
-                $sets = implode(',', array_map(fn($c) => "$c=?", $cols));
-                $sets .= ",screenshot=?,screenshots=?";
                 $this->db->prepare("UPDATE trades SET $sets WHERE id=? AND user_id=?")->execute($update_vals);
+                $this->newShotFiles = [];
+                screenshotDeleteFiles(safeMediaDir($this->uid), $shots['delete']);
                 $finalTradeId = $trade_id;
             } else {
+                $shots = $this->planScreenshots($d, []);
                 $vals = array_map(fn($k) => ($d[$k] ?? null) ?: null, $cols);
-                $vals = array_merge([$this->uid, $chId], $vals, [$singleScreenshot, $screenshotsJson]);
+                $vals = array_merge([$this->uid, $chId], $vals, [$shots['single'], $shots['json']]);
                 // This was count($cols)+4, left over from before v3.14.0 removed
                 // pnl/net_pnl/r_multiple from the trailing column set. Only screenshot and
                 // screenshots are appended beyond $cols now, so $ph must supply exactly
@@ -268,6 +258,7 @@ class TradeController {
                 $ph = implode(',', array_fill(0, count($cols) + 2, '?'));
                 $allcols = implode(',', $cols) . ",screenshot,screenshots";
                 $this->db->prepare("INSERT INTO trades (user_id,challenge_id,$allcols) VALUES (?,?,{$ph})")->execute($vals);
+                $this->newShotFiles = [];
                 $finalTradeId = $this->db->lastInsertId();
             }
 
@@ -300,6 +291,7 @@ class TradeController {
             // trade_date/challenge_id/stop/target/journal, populate immediately.
             persistTradeRiskFields($this->db, $finalTradeId, $this->uid, computeTradeRiskFields($this->db, $finalTradeId));
         } catch (Throwable $e) {
+            screenshotDeleteFiles(safeMediaDir($this->uid), $this->newShotFiles);
             http_response_code(500);
             echo json_encode(['success' => false, 'error' => $e->getMessage()]);
             exit;
@@ -441,53 +433,22 @@ class TradeController {
     }
 
     /**
-     * Handle up to 4 screenshot uploads
-     * Returns array of [{file, label}] or null if no uploads
+     * Validates uploads, merges them into the trade's stored set and saves the new files.
+     * Rejects with nothing saved or deleted; old files are deleted by the caller after the DB write.
      */
-    private function handleMultipleScreenshots($d) {
-        $images = [];
-        $hasAnyUpload = false;
-        $mediaDir = safeMediaDir($this->uid);
-
-        for ($i = 1; $i <= 4; $i++) {
-            $fileKey = "screenshot_$i";
-            $labelKey = "label_$i";
-
-            if (isset($_FILES[$fileKey]) && $_FILES[$fileKey]['error'] === UPLOAD_ERR_OK && $_FILES[$fileKey]['size'] > 0) {
-                $file = $_FILES[$fileKey];
-
-                // Validate size (1MB max)
-                if ($file['size'] > 1048576) {
-                    jsonError("Screenshot $i exceeds 1MB limit (" . round($file['size'] / 1048576, 1) . "MB)");
-                }
-
-                // Validate MIME type
-                $finfo = finfo_open(FILEINFO_MIME_TYPE);
-                $mime = finfo_file($finfo, $file['tmp_name']);
-                finfo_close($finfo);
-                $allowed = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-                if (!in_array($mime, $allowed)) {
-                    jsonError("Screenshot $i is not a valid image");
-                }
-
-                // Generate secure filename
-                $ext = pathinfo($file['name'], PATHINFO_EXTENSION) ?: 'png';
-                $ext = strtolower($ext);
-                if (!in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'webp'])) $ext = 'png';
-                $filename = 'trade_' . time() . '_' . bin2hex(random_bytes(8)) . '.' . $ext;
-
-                // Save file
-                if (!move_uploaded_file($file['tmp_name'], $mediaDir . $filename)) {
-                    jsonError("Failed to save screenshot $i");
-                }
-
-                $label = $d[$labelKey] ?? 'Chart';
-                $images[] = ['file' => $filename, 'label' => $label];
-                $hasAnyUpload = true;
-            }
-        }
-
-        return $hasAnyUpload ? $images : null;
+    private function planScreenshots(array $d, array $row): array {
+        $c = screenshotCollect($_FILES, $d);
+        if ($c['error']) jsonError($c['error']);
+        $remove = $d['remove_screenshots'] ?? [];
+        if (is_string($remove)) $remove = json_decode($remove, true) ?: [];
+        $plan = screenshotPlan(screenshotStored($row), $c['uploads'], is_array($remove) ? $remove : []);
+        if ($plan['error']) jsonError($plan['error']);
+        $mv = screenshotMove($c['uploads'], safeMediaDir($this->uid), $this->shotMover);
+        if ($mv['error']) jsonError($mv['error']);
+        $this->newShotFiles = $mv['moved'];
+        $final = $plan['final'];
+        return ['changed' => $plan['changed'], 'delete' => $plan['delete'],
+                'json' => $final ? json_encode($final) : null, 'single' => $final[0]['file'] ?? null];
     }
 
     public function delete() {

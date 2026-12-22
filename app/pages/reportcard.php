@@ -32,7 +32,17 @@
           <span class="badge" id="rc-status-badge">draft</span>
           <span class="badge badge-long" id="rc-streak-badge" style="display:none"></span>
           <span class="badge badge-medium" id="rc-guard-badge" style="display:none"></span>
+          <span style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span id="rc-save-state" class="rc-grade-k" data-state="saved">All changes saved</span>
+            <label style="display:flex;align-items:center;gap:5px;font-size:11px;text-transform:none;letter-spacing:0;margin:0"><input type="checkbox" id="rc-sound-toggle" style="width:auto" onchange="rcToggleSound(this.checked)"> Sound when a session ends</label>
+            <button class="btn btn-ghost btn-sm" id="rc-save-btn" onclick="saveReportCardHeader()">Save</button>
+            <button class="btn btn-primary btn-sm" id="rc-finalize-btn" onclick="rcFinalize()">Finalize</button>
+            <button class="btn btn-ghost btn-sm" id="rc-reopen-btn" style="display:none" onclick="rcReopen()">Reopen</button>
+          </span>
         </div>
+        <div class="rc-banner rc-banner-lock" id="rc-lock-banner" style="display:none"></div>
+        <div class="rc-banner rc-banner-warn" id="rc-migration-note" style="display:none">The database update for session timing and grading has not been run yet. Open Admin, Updates and run the pending migration. Start and Finalize stay off until then.</div>
+        <div class="rc-banner rc-banner-warn" id="rc-missing-panel" style="display:none"></div>
         <div class="form-grid">
           <div class="form-group">
             <label>Overall Grade <span style="font-weight:400;text-transform:none;letter-spacing:0">— process, not P&amp;L</span></label>
@@ -64,6 +74,11 @@
       </div>
 
       <div class="card" style="margin-bottom:16px">
+        <div class="card-title">Grade <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--text3)">yours and the formula's, side by side</span></div>
+        <div id="rc-grade-panel"></div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
         <div class="card-title">Primary Goal <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--text3)">one process goal only</span></div>
         <textarea id="rc-primary-goal" rows="2" placeholder="e.g. Only take A+ setups on the 15m trigger" oninput="rcWarnGoal()" onchange="saveReportCardHeader()"></textarea>
         <div class="rc-warn" id="rc-goal-warning" style="display:none">This reads like an outcome goal (a $ amount or "profit"/"win"), not a process goal. Grade reflects process, not P&amp;L.</div>
@@ -73,8 +88,8 @@
         <div class="card-title">Reminders &amp; Mantras</div>
         <div id="rc-mantras-list"></div>
         <div style="display:flex;gap:8px;margin-top:8px">
-          <input type="text" id="rc-new-mantra" placeholder="Add a standing reminder…" onkeydown="if(event.key==='Enter')addRcMantra()">
-          <button class="btn btn-ghost btn-sm" onclick="addRcMantra()">Add</button>
+          <input type="text" data-rc-edit id="rc-new-mantra" placeholder="Add a standing reminder…" onkeydown="if(event.key==='Enter')addRcMantra()">
+          <button class="btn btn-ghost btn-sm" data-rc-edit onclick="addRcMantra()">Add</button>
         </div>
       </div>
 
@@ -82,11 +97,11 @@
         <div class="card-title">
           Session Breakdown
           <span style="display:flex;gap:6px">
-            <select id="rc-apply-template-select" style="width:auto" onchange="rcApplySelectedTemplate()">
+            <select id="rc-apply-template-select" data-rc-edit style="width:auto" onchange="rcApplySelectedTemplate()">
               <option value="">Load template…</option>
             </select>
             <button class="btn btn-ghost btn-sm" onclick="rcSaveBlocksAsTemplate()">Save as Template</button>
-            <button class="btn btn-primary btn-sm" onclick="openRcBlockModal()">+ Add Block</button>
+            <button class="btn btn-primary btn-sm" data-rc-edit onclick="openRcBlockModal()">+ Add Block</button>
           </span>
         </div>
         <div id="rc-blocks-list"></div>
@@ -122,7 +137,7 @@
       </div>
 
       <div class="card" style="margin-bottom:16px">
-        <div class="card-title">Ticker Analysis <button class="btn btn-primary btn-sm" onclick="addRcTicker()">+ Add Ticker</button></div>
+        <div class="card-title">Ticker Analysis <button class="btn btn-primary btn-sm" data-rc-edit onclick="addRcTicker()">+ Add Ticker</button></div>
         <div id="rc-tickers-list"></div>
       </div>
 

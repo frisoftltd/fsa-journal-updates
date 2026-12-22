@@ -175,7 +175,11 @@ check('migration: adds both snapshot columns, guarded', str_contains($mig, 'ADD 
 check('migration: no data-destroying statement', (bool) preg_match('/\b(DELETE|TRUNCATE|DROP TABLE)\b/i', preg_replace('/^--.*$/m', '', $mig)), false);
 $vj = json_decode(file_get_contents("$app/../version.json"), true);
 $paths = array_column($vj['files'], 'path');
-foreach (['impersonate.php', 'logout.php', 'migrations/2026_12_11_0001_audit_log_survives_user_deletion.sql', 'index.php', 'includes/api.php'] as $f) check("manifest lists $f", in_array($f, $paths, true), true);
+foreach (['impersonate.php', 'logout.php', 'migrations/2026_12_11_0001_audit_log_survives_user_deletion.sql', 'index.php', 'includes/api.php'] as $f) check("repo has $f", is_file("$app/$f"), true);
+require_once __DIR__ . '/manifest_from_git.php';
+$exp = manifestFromGit(realpath("$app/.."), (string) $vj['current_version']);
+if ($exp === null) { fwrite(STDOUT, "SKIP: manifest lists every file changed since the previous release (no git history)\n"); }
+else check('manifest lists every file changed since the previous release (' . count($exp['files']) . ')', array_values(array_diff($exp['files'], $paths)), []);
 
 fwrite(STDOUT, "admin_cleanup_guard.php self-test: $pass passed, $fail failed\n");
 exit($fail > 0 ? 1 : 0);

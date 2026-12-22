@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-20 (v3.41.0 — trade screenshots merge, Middle label, 6 slots)
+**Last Updated:** 2026-12-22 (v3.42.0 — Report Card session timer, finalize and computed grade)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.41.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.42.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -1078,6 +1078,16 @@ boundaries. **Could not test the real SMTP send or anything against a real MySQL
 live check (a reset email to a real inbox, then the full flow) is the real verification this
 needs. `php -l` clean on every changed/new file.
 
+### Report Card: session timer, finalize, computed grade (v3.42.0)
+
+- **Timer:** `start_report_card_block`/`stop_report_card_block` store `started_at`/`ended_at` (UTC). The browser counts down from those and the payload's `server_now_ms` (`js/report-card.js::rcBlockClock()`, pure), never a ticking counter, so reload, a closed tab or a wrong laptop clock cannot skew it. Start is allowed only on today's card (Kigali date) for a block whose window has not ended, and only one block runs at a time (`stop_current` confirms stopping the other). There is no Pause. Time spent = overlap of the run with the block window.
+- **Lock:** `status='complete'` (shown as "final") makes the card read-only. `ReportCardController::assertUnlocked()` runs in every write (card, blocks, template apply, mantra tick, tickers, ticker images, start/stop) and answers `{error, locked:true}`. `recomputeStatus()` is gone: status changes only through `finalize_report_card` (needs a goal and every block graded, else `{error, missing:[...]}` naming each item) and `reopen_report_card`. Cards that were already `complete` before v3.42.0 count as final and locked, with no snapshot.
+- **Grade:** `includes/report_card_grade.php` holds the weights (blocks 50, mantras 20, discipline 20, timer adherence 10), band cut-offs (A 90, B 75, C 60, D 45), penalties and `RC_FORMULA_VERSION` in one constants block. A component that cannot apply (no mantras, timer unused) gives its weight to block grades, or to discipline when there are no blocks. P&L is not an input. Finalize writes `computed_*` plus `grade_breakdown` (components, weights, bands, version, alignment) and never touches the manual `overall_grade`. A locked card returns only its stored snapshot, a draft returns a live `grade_preview`. Rule-based alignment (share of trades inside a block, minus 20 if the trade guard was exceeded) sits beside the AI score; the AI quota is unchanged.
+- **Streak and History:** the streak is still consecutive `complete` days with no grade floor. History shows the effective grade (manual if set, else computed) labelled manual or computed.
+- **Page:** header saves update the status and grade panels only and never write server values back into the inputs or rebuild the block list (a rebuild between mouse-down and mouse-up swallowed a Start click). Autosave runs 1.5s after typing, `beforeunload` warns while unsaved. `rcToday()` uses the Kigali date from the server clock.
+- **Migration:** `2026_12_22_0001_report_card_sessions_and_finalize.sql` (7 columns, guarded). Until it runs, `columnsReady()` is false: the page works, Start and Finalize answer "Run the pending migration". Inline `db_migrations` in the manifest is ignored by the updater, the migration deploys by being listed in `files` and then shows as pending in Admin > Updates.
+- **Tests:** `php app/tests/report_card_grade_test.php` (38), `php app/tests/report_card_controller_test.php` (73, real HTTP and the real migration on a throwaway MariaDB, or MySQL with `RC_TEST_MYSQL_DIR`), `node tools/ui-harness/drive-reportcard.mjs` (36). Not verified: the live database and a real browser session.
+
 ### Trade screenshots: merge, Middle label, 6 slots (v3.41.0)
 
 Before this release `update_trade` treated any new upload as the whole set: `saveTrade()` saved only the new images and overwrote `trades.screenshots`, so uploading one image dropped the others (the old files stayed on disk, orphaned). Now `includes/screenshots.php` (pure, no DB) owns the rules and `TradeController::planScreenshots()` applies them:
@@ -1282,6 +1292,7 @@ fundedcontrol.com/
 │   ├── bitfunded_parser.php       ← Bitfunded paste-import parsing (self-tested)
 │   ├── hyro_parser.php            ← HyroTrader paste-import parsing (pure, no DB; tests/hyro_parser_test.php)
 │   ├── screenshots.php            ← Trade screenshot labels, cap and merge rules (pure; tests/trade_screenshots_test.php)
+│   ├── report_card_grade.php      ← Report Card grade weights/bands (constants block), alignment rule, finalize checklist (pure; tests/report_card_grade_test.php)
 │   ├── bybit_client.php           ← Bybit kline client (self-tested)
 │   ├── backtest_engine.php        ← Pure fill/P&L/drawdown math (self-tested)
 │   └── controllers/               ← One class per feature domain
@@ -1422,6 +1433,9 @@ report_cards / report_card_blocks / report_card_templates / report_card_template
   report_card_mantras / report_card_mantra_checks / report_card_tickers /
   report_card_ticker_images / report_card_ai_reviews / report_card_ai_findings —
   full column lists + the AI review payload/tool schema are in the archive (v3.18.0).
+  v3.42.0 added (all nullable, no backfill): report_card_blocks.started_at/ended_at (UTC, the
+  session timer) and report_cards.finalized_at/computed_score/computed_grade/grade_breakdown
+  (JSON snapshot)/alignment_rule_score. `status` stays 'draft'|'complete'; the UI calls complete "final".
 backtest_sessions / backtest_pending_orders / backtest_drawings / user_drawing_defaults /
   backtest_exit_time_repairs_log — see the Backtesting Replay Engine section above and
   the archive's v3.19.0–v3.22.10 entries for full column lists and design history.
@@ -1562,7 +1576,7 @@ File uploads go through `fetch()` directly with `FormData`.
 | Import | `import_trades` (Excel, max 500), Bitfunded paste import via `BitfundedImportController`, `preview_hyro_import`/`confirm_hyro_import` via `HyroImportController` (v3.40.0) |
 | Strategy | `get_strategy_trades`, `get_strategy_stats`, `add_strategy_trade`, `delete_strategy_trade` |
 | Reviews | `get_reviews`, `save_review` (legacy); `ReviewEngineController` for the generated insights feed |
-| Report Card | `get_report_card`, `save_report_card`, `get_report_card_history`, block/template/mantra/ticker CRUD, `run_ai_review`, `run_weekly_ai_review`, `get_ai_reviews`, `acknowledge_ai_finding` |
+| Report Card | `get_report_card`, `save_report_card`, `finalize_report_card`, `reopen_report_card`, `start_report_card_block`, `stop_report_card_block`, `get_report_card_history`, block/template/mantra/ticker CRUD, `run_ai_review`, `run_weekly_ai_review`, `get_ai_reviews`, `acknowledge_ai_finding` |
 | Backtesting | `get_backtest_session`, `get_backtest_results` (metrics/trade-list for the Results page), `get_backtest_candles`, `backtest_advance`, `backtest_rewind`, `backtest_place_order`, `backtest_cancel_order`, `backtest_close_position`, drawing CRUD via `BacktestDrawingController`, `get_gate1_settings`/`save_gate1_settings` via `Gate1SettingsController` |
 | Admin (v3.36.0) | `get_admin_users`, `admin_approve_user`, `admin_reject_user`, `admin_suspend_user`, `admin_reactivate_user`, `admin_resend_activation` (v3.36.1), `get_admin_overview`, `get_admin_audit`, `admin_bulk_reject` (v3.37.0), `admin_delete_user`, `admin_bulk_delete`, `admin_impersonate_start`, `get_admin_me` (v3.39.0) — all via `AdminController`, gated by `requireAdmin()` in its constructor |
 
@@ -1791,7 +1805,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.41.0
+Current Version: v3.42.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

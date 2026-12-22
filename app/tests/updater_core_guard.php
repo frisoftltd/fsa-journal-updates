@@ -188,9 +188,13 @@ check('urls: base URL points at frisoftltd', str_contains($u, 'raw.githubusercon
 check('urls: no acrobcrypto250 left', str_contains($u, 'acrobcrypto250'), false);
 $vj = json_decode(file_get_contents("$app/../version.json"), true);
 $paths = array_column($vj['files'], 'path');
-check('manifest: lists updater.php', in_array('updater.php', $paths, true), true);
-check('manifest: lists includes/updater_core.php', in_array('includes/updater_core.php', $paths, true), true);
+check('manifest: updater.php exists in the repo', is_file("$app/updater.php"), true);
+check('manifest: includes/updater_core.php exists in the repo', is_file("$app/includes/updater_core.php"), true);
 check('manifest: never lists config.php', in_array('includes/config.php', $paths, true), false);
+require_once __DIR__ . '/manifest_from_git.php';
+$exp = manifestFromGit(realpath("$app/.."), (string) $vj['current_version']);
+if ($exp === null) { fwrite(STDOUT, "SKIP: manifest equals git diff of previous release (no git history)\n"); }
+else { $got = $paths; sort($got); check('manifest: equals the git diff of app/ (no tests/docs) since the previous release', $got, $exp['files']); }
 
 rrm(rtrim(BACKUP_DIR, '/'));
 fwrite(STDOUT, "updater_core_guard.php self-test: $pass passed, $fail failed\n");

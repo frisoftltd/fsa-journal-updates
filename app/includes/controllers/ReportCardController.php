@@ -30,6 +30,8 @@
  *    data"). A challenge with no challenge_limits row simply shows no guard, same
  *    "NULL means not tracked" convention used everywhere else.
  */
+require_once __DIR__ . '/../report_card_grade.php';
+
 class ReportCardController {
     private $db;
     private $uid;
@@ -53,7 +55,40 @@ class ReportCardController {
      *  timezone. Output unchanged: REPORT_CARD_TZ and appTodayKigali() both name
      *  'Africa/Kigali', so this still returns exactly what it always has. */
     private function today(): string {
-        return appTodayKigali();
+        return rcNow()->setTimezone(new DateTimeZone(self::REPORT_CARD_TZ))->format('Y-m-d');
+    }
+
+    /** True once the v3.42.0 migration has added the session and snapshot columns. */
+    private function columnsReady(): bool {
+        static $ready = null;
+        if ($ready === null) {
+            $s = $this->db->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND ((TABLE_NAME='report_card_blocks' AND COLUMN_NAME IN ('started_at','ended_at')) OR (TABLE_NAME='report_cards' AND COLUMN_NAME IN ('finalized_at','computed_score','computed_grade','grade_breakdown','alignment_rule_score')))");
+            $ready = (int)$s->fetchColumn() === 7;
+        }
+        return $ready;
+    }
+
+    private function requireColumns(): void {
+        if (!$this->columnsReady()) jsonError('Run the pending database migration (Admin, Updates) before using this.');
+    }
+
+    /** A finalized (status complete) card is read-only until reopened. Enforced here for every write, not only in the UI. */
+    private function assertUnlocked(int $cardId): void {
+        $s = $this->db->prepare("SELECT status FROM report_cards WHERE id=? AND user_id=?");
+        $s->execute([$cardId, $this->uid]);
+        if ($s->fetchColumn() === 'complete') jsonResponse(['error' => 'This card is finalized. Reopen it to edit.', 'locked' => true]);
+    }
+
+    private function cardIdOfBlock(int $blockId): int {
+        $b = $this->db->prepare("SELECT rcb.card_id FROM report_card_blocks rcb JOIN report_cards rc ON rc.id=rcb.card_id WHERE rcb.id=? AND rc.user_id=?");
+        $b->execute([$blockId, $this->uid]);
+        return (int)$b->fetchColumn();
+    }
+
+    private function cardIdOfTicker(int $tickerId): int {
+        $o = $this->db->prepare("SELECT rct.card_id FROM report_card_tickers rct JOIN report_cards rc ON rc.id=rct.card_id WHERE rct.id=? AND rc.user_id=?");
+        $o->execute([$tickerId, $this->uid]);
+        return (int)$o->fetchColumn();
     }
 
     /** The challenge a card is scoped to: the currently active one, or 0 ("no account selected") if none. */
@@ -116,6 +151,7 @@ class ReportCardController {
         $chId = $this->scopeChallengeId();
         $date = $d['card_date'] ?? $this->today();
         $card = $this->findOrCreateCard($date, $chId);
+        $this->assertUnlocked((int)$card['id']);
 
         $grade = in_array($d['overall_grade'] ?? null, ['A','B','C','D','F'], true) ? $d['overall_grade'] : null;
         $temp  = in_array($d['morning_temperature'] ?? null, ['great','good','neutral','off','bad'], true) ? $d['morning_temperature'] : null;
@@ -135,29 +171,60 @@ class ReportCardController {
             $card['id'], $this->uid,
         ]);
 
-        $this->recomputeStatus((int)$card['id']);
         $s = $this->db->prepare("SELECT * FROM report_cards WHERE id=?");
         $s->execute([$card['id']]);
         jsonResponse($this->buildCardPayload($s->fetch()));
     }
 
-    /**
-     * Rule (§6): status flips to 'complete' when overall grade, primary goal, and every
-     * block's own grade are filled. A zero-block card (rule 5) can still complete on
-     * grade + goal alone — there's nothing else to require.
-     */
-    private function recomputeStatus(int $cardId): void {
-        $s = $this->db->prepare("SELECT overall_grade, primary_goal FROM report_cards WHERE id=?");
-        $s->execute([$cardId]);
-        $c = $s->fetch();
-        if (!$c) return;
-        $ok = !empty($c['overall_grade']) && trim((string)$c['primary_goal']) !== '';
-        if ($ok) {
-            $b = $this->db->prepare("SELECT COUNT(*) FROM report_card_blocks WHERE card_id=? AND grade IS NULL");
-            $b->execute([$cardId]);
-            $ok = ((int)$b->fetchColumn()) === 0;
+    /** Draft to complete (v3.42.0). Needs a goal and every block graded. Stores the grade snapshot, never touches the manual overall_grade. */
+    public function finalize() {
+        $this->requireColumns();
+        $d = jsonInput();
+        $cardId = validId($d['card_id'] ?? 0);
+        if (!$cardId || !$this->ownsCard($cardId)) jsonError('Invalid card');
+        $s = $this->db->prepare("SELECT * FROM report_cards WHERE id=? AND user_id=?");
+        $s->execute([$cardId, $this->uid]);
+        $card = $s->fetch();
+        if ($card['status'] === 'complete') jsonResponse(['error' => 'This card is already finalized.', 'locked' => true]);
+
+        $payload = $this->buildCardPayload($card);
+        if ($payload['missing']) jsonResponse(['error' => 'The card is not complete yet.', 'missing' => $payload['missing']]);
+
+        $now = rcNow();
+        $nowStr = $now->format('Y-m-d H:i:s');
+        $this->db->beginTransaction();
+        try {
+            foreach ($payload['blocks'] as $b) {
+                if ($b['started_at'] !== null && $b['ended_at'] === null) {
+                    $end = min($nowStr, $b['window_end_utc']);
+                    $this->db->prepare("UPDATE report_card_blocks SET ended_at=? WHERE id=?")->execute([max($end, $b['started_at']), $b['id']]);
+                }
+            }
+            $fresh = $this->buildCardPayload($card);
+            $g = $fresh['grade_preview'];
+            $g['computed_at'] = $nowStr;
+            $g['alignment'] = $fresh['alignment_preview'];
+            $this->db->prepare("UPDATE report_cards SET status='complete', finalized_at=?, computed_score=?, computed_grade=?, grade_breakdown=?, alignment_rule_score=? WHERE id=? AND user_id=?")
+                ->execute([$nowStr, $g['score'], $g['grade'], json_encode($g), $fresh['alignment_preview']['score'], $cardId, $this->uid]);
+            $this->db->commit();
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) $this->db->rollBack();
+            jsonError('Could not finalize the card.');
         }
-        $this->db->prepare("UPDATE report_cards SET status=? WHERE id=?")->execute([$ok ? 'complete' : 'draft', $cardId]);
+        $s->execute([$cardId, $this->uid]);
+        jsonResponse($this->buildCardPayload($s->fetch()));
+    }
+
+    /** Complete back to draft. The snapshot stays until the next Finalize overwrites it. */
+    public function reopen() {
+        $this->requireColumns();
+        $d = jsonInput();
+        $cardId = validId($d['card_id'] ?? 0);
+        if (!$cardId || !$this->ownsCard($cardId)) jsonError('Invalid card');
+        $this->db->prepare("UPDATE report_cards SET status='draft', finalized_at=NULL WHERE id=? AND user_id=?")->execute([$cardId, $this->uid]);
+        $s = $this->db->prepare("SELECT * FROM report_cards WHERE id=?");
+        $s->execute([$cardId]);
+        jsonResponse($this->buildCardPayload($s->fetch()));
     }
 
     /**
@@ -270,6 +337,42 @@ class ReportCardController {
         }
         unset($tk);
 
+        // ── v3.42.0: session timer fields, lock state, finalize checklist, grade ──
+        foreach ($blocks as &$b) { $b['started_at'] = $b['started_at'] ?? null; $b['ended_at'] = $b['ended_at'] ?? null; }
+        unset($b);
+        $locked = $card['status'] === 'complete';
+        $inBlock = [];
+        foreach ($blocks as $b) foreach ($b['trades'] as $t) $inBlock[(int)$t['id']] = true;
+        $allTrades = $inBlock;
+        foreach ($unassigned as $t) $allTrades[(int)$t['id']] = true;
+        $mantrasChecked = count(array_filter($mantras, fn($m) => $m['checked']));
+        $guardExceeded = (bool)($guard['exceeded'] ?? false);
+        $card['locked'] = $locked;
+        $card['migration_pending'] = !$this->columnsReady();
+        $card['finalized_at'] = $card['finalized_at'] ?? null;
+        $card['computed_score'] = $card['computed_score'] ?? null;
+        $card['computed_grade'] = $card['computed_grade'] ?? null;
+        $card['alignment_rule_score'] = $card['alignment_rule_score'] ?? null;
+        $snap = !empty($card['grade_breakdown']) ? json_decode($card['grade_breakdown'], true) : null;
+        unset($card['grade_breakdown']);
+        // A locked card only ever shows its stored snapshot, it is never recomputed from live data.
+        $card['grade_snapshot'] = $locked ? $snap : null;
+        $card['grade_preview'] = null;
+        $card['alignment_preview'] = null;
+        $card['missing'] = [];
+        if (!$locked) {
+            $card['missing'] = rcMissingForFinalize($card['primary_goal'], $blocks);
+            $card['grade_preview'] = rcComputeGrade([
+                'block_grades' => array_column($blocks, 'grade'), 'mantras_total' => count($mantras), 'mantras_checked' => $mantrasChecked,
+                'guard_exceeded' => $guardExceeded, 'unassigned_trades' => count($unassigned), 'blocks_total' => count($blocks),
+                'blocks_started' => count(array_filter($blocks, fn($b) => $b['started_at'] !== null)),
+            ]);
+            $card['alignment_preview'] = ['score' => rcAlignmentRule(count($allTrades), count($inBlock), $guardExceeded), 'trades' => count($allTrades), 'trades_in_blocks' => count($inBlock), 'guard_exceeded' => $guardExceeded];
+        }
+        $now = rcNow();
+        $card['server_now_ms'] = (int)$now->format('Uv');
+        $card['today_kigali'] = $this->today();
+
         $card['pnl_auto'] = $pnlAuto;
         $card['blocks'] = $blocks;
         $card['unassigned_trades'] = $unassigned;
@@ -300,6 +403,7 @@ class ReportCardController {
         $d = jsonInput();
         $cardId = validId($d['card_id'] ?? 0);
         if (!$cardId || !$this->ownsCard($cardId)) jsonError('Invalid card');
+        $this->assertUnlocked($cardId);
 
         $cnt = $this->db->prepare("SELECT COUNT(*) FROM report_card_blocks WHERE card_id=?");
         $cnt->execute([$cardId]);
@@ -313,7 +417,6 @@ class ReportCardController {
 
         $this->db->prepare("INSERT INTO report_card_blocks (card_id, sort_order, label, start_utc, end_utc, market_session) VALUES (?,?,?,?,?,?)")
             ->execute([$cardId, $sortOrder, $label, $start, $end, $session]);
-        $this->recomputeStatus($cardId);
         jsonResponse(['success' => true, 'id' => (int)$this->db->lastInsertId()]);
     }
 
@@ -321,10 +424,9 @@ class ReportCardController {
         $d = jsonInput();
         $blockId = validId($d['id'] ?? 0);
         if (!$blockId) jsonError('Invalid block');
-        $b = $this->db->prepare("SELECT rcb.card_id FROM report_card_blocks rcb JOIN report_cards rc ON rc.id=rcb.card_id WHERE rcb.id=? AND rc.user_id=?");
-        $b->execute([$blockId, $this->uid]);
-        $cardId = $b->fetchColumn();
+        $cardId = $this->cardIdOfBlock($blockId);
         if (!$cardId) jsonError('Invalid block');
+        $this->assertUnlocked($cardId);
 
         [$label, $start, $end, $session] = $this->validBlockFields($d);
         $grade = in_array($d['grade'] ?? null, ['A','B','C','D','F'], true) ? $d['grade'] : null;
@@ -336,7 +438,6 @@ class ReportCardController {
         $this->db->prepare(
             "UPDATE report_card_blocks SET label=?, start_utc=?, end_utc=?, market_session=?, grade=?, playbook_only=?, sizing=?, in_my_favor=?, comments=? WHERE id=?"
         )->execute([$label, $start, $end, $session, $grade, $playbookOnly, $sizing, $inMyFavor, $comments, $blockId]);
-        $this->recomputeStatus((int)$cardId);
         jsonResponse(['success' => true]);
     }
 
@@ -344,12 +445,10 @@ class ReportCardController {
         $d = jsonInput();
         $blockId = validId($d['id'] ?? 0);
         if (!$blockId) jsonError('Invalid block');
-        $b = $this->db->prepare("SELECT rcb.card_id FROM report_card_blocks rcb JOIN report_cards rc ON rc.id=rcb.card_id WHERE rcb.id=? AND rc.user_id=?");
-        $b->execute([$blockId, $this->uid]);
-        $cardId = $b->fetchColumn();
+        $cardId = $this->cardIdOfBlock($blockId);
         if (!$cardId) jsonError('Invalid block');
+        $this->assertUnlocked($cardId);
         $this->db->prepare("DELETE FROM report_card_blocks WHERE id=?")->execute([$blockId]);
-        $this->recomputeStatus((int)$cardId);
         jsonResponse(['success' => true]);
     }
 
@@ -358,11 +457,72 @@ class ReportCardController {
         $cardId = validId($d['card_id'] ?? 0);
         $order = $d['order'] ?? [];
         if (!$cardId || !$this->ownsCard($cardId) || !is_array($order)) jsonError('Invalid request');
+        $this->assertUnlocked($cardId);
         $upd = $this->db->prepare("UPDATE report_card_blocks SET sort_order=? WHERE id=? AND card_id=?");
         foreach (array_values($order) as $i => $blockId) {
             $upd->execute([$i, validId($blockId) ?: 0, $cardId]);
         }
         jsonResponse(['success' => true]);
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // SESSION TIMER (v3.42.0) — Start/Stop store timestamps, the browser counts down from them
+    // ══════════════════════════════════════════════════════════════════
+
+    private function cardWithBlock(int $blockId): array {
+        $s = $this->db->prepare("SELECT rcb.*, rc.card_date, rc.status AS card_status FROM report_card_blocks rcb JOIN report_cards rc ON rc.id=rcb.card_id WHERE rcb.id=? AND rc.user_id=?");
+        $s->execute([$blockId, $this->uid]);
+        $row = $s->fetch();
+        if (!$row) jsonError('Invalid block');
+        return $row;
+    }
+
+    private function cardPayloadById(int $cardId): array {
+        $s = $this->db->prepare("SELECT * FROM report_cards WHERE id=?");
+        $s->execute([$cardId]);
+        return $this->buildCardPayload($s->fetch());
+    }
+
+    public function startBlock() {
+        $this->requireColumns();
+        $d = jsonInput();
+        $blockId = validId($d['id'] ?? 0);
+        if (!$blockId) jsonError('Invalid block');
+        $b = $this->cardWithBlock($blockId);
+        $this->assertUnlocked((int)$b['card_id']);
+        $now = rcNow();
+        $nowStr = $now->format('Y-m-d H:i:s');
+        if ($b['card_date'] !== $this->today()) jsonError("Start is only available on today's card.");
+        [, $winEnd] = reportCardBlockWindow($b['card_date'], $b['start_utc'], $b['end_utc']);
+        if ($now >= $winEnd) jsonError('This block\'s window has already ended.');
+
+        $r = $this->db->prepare("SELECT rcb.id, rcb.label, rcb.card_id, rcb.started_at, rcb.start_utc, rcb.end_utc, rc.card_date FROM report_card_blocks rcb JOIN report_cards rc ON rc.id=rcb.card_id WHERE rc.user_id=? AND rcb.started_at IS NOT NULL AND rcb.ended_at IS NULL AND rcb.id<>?");
+        $r->execute([$this->uid, $blockId]);
+        foreach ($r->fetchAll() as $other) {
+            [, $oEnd] = reportCardBlockWindow($other['card_date'], $other['start_utc'], $other['end_utc']);
+            if ($oEnd <= $now) {
+                $this->db->prepare("UPDATE report_card_blocks SET ended_at=? WHERE id=?")->execute([max($oEnd->format('Y-m-d H:i:s'), $other['started_at']), $other['id']]);
+                continue;
+            }
+            if (empty($d['stop_current'])) jsonResponse(['error' => 'Another block is running.', 'running_block' => ['id' => (int)$other['id'], 'label' => $other['label']]]);
+            $this->db->prepare("UPDATE report_card_blocks SET ended_at=? WHERE id=?")->execute([max($nowStr, $other['started_at']), $other['id']]);
+        }
+        $this->db->prepare("UPDATE report_card_blocks SET started_at=?, ended_at=NULL WHERE id=?")->execute([$nowStr, $blockId]);
+        jsonResponse($this->cardPayloadById((int)$b['card_id']));
+    }
+
+    public function stopBlock() {
+        $this->requireColumns();
+        $d = jsonInput();
+        $blockId = validId($d['id'] ?? 0);
+        if (!$blockId) jsonError('Invalid block');
+        $b = $this->cardWithBlock($blockId);
+        $this->assertUnlocked((int)$b['card_id']);
+        if ($b['started_at'] === null || $b['ended_at'] !== null) jsonError('This block is not running.');
+        [, $winEnd] = reportCardBlockWindow($b['card_date'], $b['start_utc'], $b['end_utc']);
+        $end = min(rcNow()->format('Y-m-d H:i:s'), $winEnd->format('Y-m-d H:i:s'));
+        $this->db->prepare("UPDATE report_card_blocks SET ended_at=? WHERE id=?")->execute([max($end, $b['started_at']), $blockId]);
+        jsonResponse($this->cardPayloadById((int)$b['card_id']));
     }
 
     private function validBlockFields(array $d): array {
@@ -512,13 +672,13 @@ class ReportCardController {
         $o = $this->db->prepare("SELECT id FROM report_card_templates WHERE id=? AND user_id=?");
         $o->execute([$templateId, $this->uid]);
         if (!$o->fetchColumn()) jsonError('Invalid template');
+        $this->assertUnlocked($cardId);
 
         // Replaces the card's current blocks outright — the explicit, deliberate action of
         // picking a different template mid-day, distinct from the automatic one-time
         // copy-in at card creation.
         $this->db->prepare("DELETE FROM report_card_blocks WHERE card_id=?")->execute([$cardId]);
         $this->copyTemplateBlocksToCard($templateId, $cardId);
-        $this->recomputeStatus((int)$cardId);
         jsonResponse(['success' => true]);
     }
 
@@ -591,6 +751,7 @@ class ReportCardController {
         $o = $this->db->prepare("SELECT id FROM report_card_mantras WHERE id=? AND user_id=?");
         $o->execute([$mantraId, $this->uid]);
         if (!$o->fetchColumn()) jsonError('Invalid mantra');
+        $this->assertUnlocked($cardId);
 
         if (!empty($d['checked'])) {
             $this->db->prepare("INSERT IGNORE INTO report_card_mantra_checks (card_id, mantra_id) VALUES (?,?)")->execute([$cardId, $mantraId]);
@@ -608,6 +769,7 @@ class ReportCardController {
         $d = jsonInput();
         $cardId = validId($d['card_id'] ?? 0);
         if (!$cardId || !$this->ownsCard($cardId)) jsonError('Invalid card');
+        $this->assertUnlocked($cardId);
         $ticker = trim((string)($d['ticker'] ?? ''));
         if ($ticker === '') jsonError('Ticker is required');
         $tradeId = validId($d['trade_id'] ?? 0) ?: null;
@@ -633,9 +795,9 @@ class ReportCardController {
         $d = jsonInput();
         $id = validId($d['id'] ?? 0);
         if (!$id) jsonError('Invalid ticker row');
-        $o = $this->db->prepare("SELECT rct.id FROM report_card_tickers rct JOIN report_cards rc ON rc.id=rct.card_id WHERE rct.id=? AND rc.user_id=?");
-        $o->execute([$id, $this->uid]);
-        if (!$o->fetchColumn()) jsonError('Invalid ticker row');
+        $cid = $this->cardIdOfTicker($id);
+        if (!$cid) jsonError('Invalid ticker row');
+        $this->assertUnlocked($cid);
 
         $ticker = trim((string)($d['ticker'] ?? ''));
         if ($ticker === '') jsonError('Ticker is required');
@@ -654,9 +816,9 @@ class ReportCardController {
         $d = jsonInput();
         $id = validId($d['id'] ?? 0);
         if (!$id) jsonError('Invalid ticker row');
-        $o = $this->db->prepare("SELECT rct.id FROM report_card_tickers rct JOIN report_cards rc ON rc.id=rct.card_id WHERE rct.id=? AND rc.user_id=?");
-        $o->execute([$id, $this->uid]);
-        if (!$o->fetchColumn()) jsonError('Invalid ticker row');
+        $cid = $this->cardIdOfTicker($id);
+        if (!$cid) jsonError('Invalid ticker row');
+        $this->assertUnlocked($cid);
         // Images are deleted from disk here — the FK cascade removes the DB rows but never touches media/.
         $imgs = $this->db->prepare("SELECT file_path FROM report_card_ticker_images WHERE ticker_id=?");
         $imgs->execute([$id]);
@@ -672,9 +834,9 @@ class ReportCardController {
     public function uploadTickerImage() {
         $tickerId = validId($_POST['ticker_id'] ?? 0);
         if (!$tickerId) jsonError('Invalid ticker row');
-        $o = $this->db->prepare("SELECT rct.id FROM report_card_tickers rct JOIN report_cards rc ON rc.id=rct.card_id WHERE rct.id=? AND rc.user_id=?");
-        $o->execute([$tickerId, $this->uid]);
-        if (!$o->fetchColumn()) jsonError('Invalid ticker row');
+        $cid = $this->cardIdOfTicker($tickerId);
+        if (!$cid) jsonError('Invalid ticker row');
+        $this->assertUnlocked($cid);
 
         if (empty($_FILES['image']) || $_FILES['image']['error'] !== UPLOAD_ERR_OK) jsonError('No image uploaded');
         $file = $_FILES['image'];
@@ -699,14 +861,16 @@ class ReportCardController {
         $id = validId($d['id'] ?? 0);
         if (!$id) jsonError('Invalid image');
         $o = $this->db->prepare(
-            "SELECT rcti.file_path FROM report_card_ticker_images rcti
+            "SELECT rcti.file_path, rct.card_id FROM report_card_ticker_images rcti
              JOIN report_card_tickers rct ON rct.id=rcti.ticker_id
              JOIN report_cards rc ON rc.id=rct.card_id
              WHERE rcti.id=? AND rc.user_id=?"
         );
         $o->execute([$id, $this->uid]);
-        $path = $o->fetchColumn();
-        if (!$path) jsonError('Invalid image');
+        $row = $o->fetch();
+        if (!$row) jsonError('Invalid image');
+        $this->assertUnlocked((int)$row['card_id']);
+        $path = $row['file_path'];
         $p = safeMediaDir($this->uid) . basename($path);
         if (file_exists($p)) @unlink($p);
         $this->db->prepare("DELETE FROM report_card_ticker_images WHERE id=?")->execute([$id]);
@@ -726,8 +890,9 @@ class ReportCardController {
         // Reading the stored column here would always return NULL; this correlated
         // subquery is the same SUM(net_pnl) computation buildCardPayload() runs, scoped
         // per history row instead of per single card.
+        $snapCols = $this->columnsReady() ? 'rc.finalized_at, rc.computed_grade, rc.computed_score, rc.alignment_rule_score,' : '';
         $s = $this->db->prepare(
-            "SELECT rc.id, rc.card_date, rc.overall_grade, rc.pnl, rc.status,
+            "SELECT rc.id, rc.card_date, rc.overall_grade, rc.pnl, rc.status, $snapCols
                     (SELECT COALESCE(SUM(t.net_pnl),0) FROM trades t WHERE t.challenge_id=rc.challenge_id AND t.trade_date=rc.card_date AND t.result IN ('Win','Loss','Break Even')) AS pnl_auto,
                     (SELECT COUNT(*) FROM report_card_blocks b WHERE b.card_id=rc.id) AS block_count,
                     (SELECT alignment_score FROM report_card_ai_reviews r WHERE r.card_id=rc.id AND r.status='complete' ORDER BY r.created_at DESC LIMIT 1) AS alignment_score
@@ -737,7 +902,15 @@ class ReportCardController {
         $s->bindValue(2, $chId, PDO::PARAM_INT);
         $s->bindValue(3, $limit, PDO::PARAM_INT);
         $s->execute();
-        jsonResponse(['cards' => $s->fetchAll(), 'streak' => $this->computeStreak($chId)]);
+        $cards = $s->fetchAll();
+        foreach ($cards as &$c) {
+            $computed = $c['status'] === 'complete' ? ($c['computed_grade'] ?? null) : null;
+            $c['effective_grade'] = $c['overall_grade'] ?: $computed;
+            $c['effective_grade_source'] = $c['overall_grade'] ? 'manual' : ($computed ? 'computed' : null);
+            $c['computed_grade'] = $computed;
+        }
+        unset($c);
+        jsonResponse(['cards' => $cards, 'streak' => $this->computeStreak($chId)]);
     }
 
     /**

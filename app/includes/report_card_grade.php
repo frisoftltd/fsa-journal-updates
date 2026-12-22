@@ -86,6 +86,26 @@ function rcAlignmentRule(int $tradesTotal, int $tradesInBlocks, bool $guardExcee
     return (int)max(0, min(100, round($v)));
 }
 
+/**
+ * History row status. A complete card is "final". A draft is "empty" when nothing was traded or filled in, else "draft" with a hint from the Finalize rules.
+ * $card: status + header fields. $blocks: label, grade, comments, started. Counts are trades, mantra ticks and tickers on the card.
+ */
+function rcHistoryStatus(array $card, array $blocks, int $trades, int $mantraChecks, int $tickers): array {
+    if (($card['status'] ?? '') === 'complete') return ['label' => 'final', 'missing' => [], 'hint' => null];
+    $missing = rcMissingForFinalize($card['primary_goal'] ?? null, $blocks);
+    $filled = false;
+    foreach (['primary_goal', 'learned', 'changes_needed', 'easiest_money_trade', 'overview', 'wins', 'morning_temperature', 'sleep_quality', 'overall_grade', 'pnl'] as $f) {
+        if (trim((string)($card[$f] ?? '')) !== '') { $filled = true; break; }
+    }
+    foreach ($blocks as $b) if (!empty($b['grade']) || !empty($b['started']) || trim((string)($b['comments'] ?? '')) !== '') { $filled = true; break; }
+    if (!$filled && $trades === 0 && $mantraChecks === 0 && $tickers === 0) return ['label' => 'empty', 'missing' => $missing, 'hint' => null];
+    $parts = [];
+    if (trim((string)($card['primary_goal'] ?? '')) === '') $parts[] = 'no goal';
+    $ungraded = count(array_filter($blocks, fn($b) => empty($b['grade'])));
+    if ($ungraded > 0) $parts[] = $ungraded . ($ungraded === 1 ? ' block' : ' blocks') . ' ungraded';
+    return ['label' => 'draft', 'missing' => $missing, 'hint' => $parts ? implode(', ', $parts) : 'ready to finalize'];
+}
+
 /** Plain-words list of what stops a card being finalized. Blocks are rows with label, start_local, end_local, grade. */
 function rcMissingForFinalize(?string $primaryGoal, array $blocks): array {
     $missing = [];

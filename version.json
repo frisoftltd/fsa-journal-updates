@@ -1,23 +1,17 @@
 {
-    "current_version": "3.43.0",
+    "current_version": "3.44.0",
     "release_date": "2026-12-22",
     "changelog": [
-        "Report Card: new \"Run Review\" button. It reads the card and applies fixed rules, so it has no outside service, no key, no daily limit and no cost, and it saves nothing. It works on any card, finished or not.",
-        "The review lists what went well, what needs attention, what is not filled in yet, how the day compares with the last 5 finalized days, and one suggested next action (the largest point loss in the grade breakdown). Every finding states the numbers it is based on.",
-        "On a finalized card the review uses the stored grade breakdown and says so when today's trade data differs from it. Trades with no entry time are named on their own line. Cards from before the session timer do not get a \"never started in the timer\" finding.",
-        "Fixed: the trade-count guard on a Report Card used today's trade counts instead of the card's own date, so a reopened or late-finalized past card could be graded against the wrong day. It now uses the card's date. Cards already finalized keep their stored grade and snapshot unchanged.",
-        "The existing AI review and its limit are unchanged."
+        "Report Card History now explains every draft. A draft row shows what is missing, using the same rules as Finalize: \"no goal\", \"3 blocks ungraded\", both together, or \"ready to finalize\". Hovering the hint lists the exact items.",
+        "\"ready to finalize\" is a link: it opens that card scrolled to the Finalize button and focuses it. It finalizes nothing by itself, so you still check the grade and press Finalize on the card.",
+        "A day with no trades and nothing filled in (default blocks only) shows \"empty\" instead of \"draft\". Its stored status is not changed. Finalized cards show \"final\" with no hint, and the manual or computed grade label is as before.",
+        "History reads everything it needs in a fixed number of queries, however many days it shows."
     ],
-    "release_notes": "No migration in this release and no database change. Update Now is all that is needed. The new review is read-only and also works while viewing as another user. The guard fix changes only new calculations: a card finalized earlier keeps its stored snapshot until you Reopen and Finalize it again, and a past card finalized on a later day than its date may carry a guard flag from the wrong day until then. Tested against MySQL 8.4.3 and MariaDB 12.3 locally; not run against the live database or in a real browser session.",
+    "release_notes": "No migration in this release and no database change. Update Now is all that is needed. Nothing stored is rewritten: History only reads, the empty label is display only, and finalize rules, the grade formula, snapshots and the streak are unchanged. Tested against MySQL 8.4.3 and MariaDB 12.3 locally; not run against the live database or in a real browser session.",
     "files": [
-        {"path": "css/style.css", "critical": false},
         {"path": "includes/controllers/ReportCardController.php", "critical": false},
-        {"path": "includes/controllers/ReportCardReviewController.php", "critical": false},
-        {"path": "includes/helpers.php", "critical": false},
-        {"path": "includes/report_card_review.php", "critical": false},
-        {"path": "includes/router.php", "critical": false},
-        {"path": "js/report-card.js", "critical": false},
-        {"path": "pages/reportcard.php", "critical": false}
+        {"path": "includes/report_card_grade.php", "critical": false},
+        {"path": "js/report-card.js", "critical": false}
     ],
     "db_migrations": []
 }

@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-22 (v3.43.0 — Report Card internal review, finalize guard date fix)
+**Last Updated:** 2026-12-22 (v3.44.0 — Report Card History explains drafts)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.43.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.44.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -1078,6 +1078,14 @@ boundaries. **Could not test the real SMTP send or anything against a real MySQL
 live check (a reset email to a real inbox, then the full flow) is the real verification this
 needs. `php -l` clean on every changed/new file.
 
+### Report Card History explains drafts (v3.44.0)
+
+- **Status label:** `get_report_card_history` rows carry `status_label` (`final` | `draft` | `empty`), `missing_hint` and `missing`, from `includes/report_card_grade.php::rcHistoryStatus()`. A complete card is `final` with no hint. A draft's hint is built from `rcMissingForFinalize()`, the same rule Finalize uses: "no goal", "N blocks ungraded", both, or "ready to finalize". `missing` is the exact Finalize list.
+- **empty:** a draft with no trades that day, no filled header field, no manual grade or P&L, no block graded, started or commented, no ticked mantra and no ticker. Display only, the stored `status` stays `draft`, nothing is rewritten.
+- **Cost:** one main query plus three grouped reads (blocks, mantra ticks, tickers) for all rows, never one query per row (`tests/report_card_history_test.php` measures it). The row's "ready to finalize" is a link that opens the card scrolled to and focused on the Finalize button (`rcOpenFromHistory(date, true)`); it never finalizes by itself.
+- **Block counts differ between days on purpose:** a card's blocks are copied from a template when the card is created (weekday default, else the default template) and are independent copies. They change only through Load template (replaces every block), deleting a block, or adding one.
+- **Tests:** `php app/tests/report_card_grade_test.php` (rules), `php app/tests/report_card_history_test.php` (real HTTP, 14), `node tools/ui-harness/drive-reportcard.mjs` (History rows and the link).
+
 ### Report Card internal review (v3.43.0)
 
 - **What it is:** `get_report_card_review` (`ReportCardReviewController::run`, rules in `includes/report_card_review.php`) is a rule-based review computed live from the card's data on every call. No outside service, no key, no cap, nothing stored, no migration. The existing AI review (`run_ai_review`, 3 per day) is separate and unchanged. It is named `get_` and is on the View-as read-only list, because it writes nothing (`tests/report_card_review_controller_test.php` proves it).
@@ -1814,7 +1822,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.43.0
+Current Version: v3.44.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

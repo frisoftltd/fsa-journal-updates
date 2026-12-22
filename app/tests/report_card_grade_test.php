@@ -59,5 +59,28 @@ check('missing: nothing when goal set and all graded', rcMissingForFinalize('Onl
 check('missing: zero-block card needs only the goal', rcMissingForFinalize('x', []), []);
 check('manual overall grade is not required to finalize', rcMissingForFinalize('x', [$blocks[0]]), []);
 
+// ── History row status (rcHistoryStatus) ──
+$b4 = fn(int $graded, bool $started = false) => array_map(fn($i) => ['label' => "B$i", 'grade' => $i < $graded ? 'A' : null, 'comments' => null, 'started' => $started && $i === 0], range(0, 3));
+$hs = fn(array $card, array $blocks, int $trades = 0, int $m = 0, int $t = 0) => rcHistoryStatus($card + ['status' => 'draft', 'primary_goal' => null], $blocks, $trades, $m, $t);
+$r = $hs(['primary_goal' => 'Only A+ setups'], $b4(1));
+check('history: goal and 1 of 4 blocks graded says "3 blocks ungraded"', [$r['label'], $r['hint']], ['draft', '3 blocks ungraded']);
+$r = $hs(['primary_goal' => 'x'], $b4(3));
+check('history: one block left says "1 block ungraded" (singular)', $r['hint'], '1 block ungraded');
+$r = $hs([], $b4(4));
+check('history: no goal says "no goal"', [$r['label'], $r['hint']], ['draft', 'no goal']);
+$r = $hs(['sleep_quality' => 7], $b4(0));
+check('history: both missing are listed together', $r['hint'], 'no goal, 4 blocks ungraded');
+$r = $hs(['primary_goal' => 'x'], $b4(4));
+check('history: nothing missing says "ready to finalize"', [$r['label'], $r['hint'], $r['missing']], ['draft', 'ready to finalize', []]);
+$r = $hs([], $b4(0));
+check('history: empty day (default blocks, nothing traded or filled) shows "empty", no hint', [$r['label'], $r['hint']], ['empty', null]);
+check('history: the empty label still carries the Finalize missing list', count($r['missing']), 5);
+foreach ([['a trade that day', [[], $b4(0), 1]], ['a ticked mantra', [[], $b4(0), 0, 1]], ['a ticker', [[], $b4(0), 0, 0, 1]], ['a filled header field', [['wins' => 'x'], $b4(0)]],
+          ['a typed P&L of 0', [['pnl' => '0.00'], $b4(0)]], ['a started block', [[], $b4(0, true)]], ['a block comment', [[], [['label' => 'L', 'grade' => null, 'comments' => 'note', 'started' => false]]]]] as [$what, $args]) {
+    check("history: not empty when there is $what", $hs(...$args)['label'], 'draft');
+}
+$r = rcHistoryStatus(['status' => 'complete', 'primary_goal' => null], $b4(0), 0, 0, 0);
+check('history: a finalized card is "final" with no hint, whatever it holds', [$r['label'], $r['hint'], $r['missing']], ['final', null, []]);
+
 echo "report_card_grade_test.php: $pass passed, $fail failed\n";
 exit($fail ? 1 : 0);

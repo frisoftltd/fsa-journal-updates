@@ -28,7 +28,7 @@ window.__toasts = []; window.__saves = []; window.__beeps = 0; window.__saveDela
 function toast(m, t){ window.__toasts.push([m, t || '']); }
 window.confirm = (m) => { window.__confirms.push(m); return window.__confirmAnswer !== false; };
 window.AudioContext = class { constructor(){ this.currentTime = 0; this.destination = {}; } createOscillator(){ window.__beeps++; return { frequency:{}, connect(){}, start(){}, stop(){} }; } createGain(){ return { gain:{}, connect(){} }; } };
-var currentUser = {id: 7}; var charts = {};
+var currentUser = {id: 7}; var charts = {}; window.Chart = class { constructor(){} };
 function destroyCharts(){} function chartOpts(){return {};} function fmt(n){return String(n);} function resultBadge(r){return r;} function pnlCls(){return '';}
 const fmtTs = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 function win(date, s, e) { return [date + ' ' + s, date + ' ' + e]; }
@@ -72,12 +72,18 @@ async function api(action, method, data) {
     b.started_at = fmtTs(now); b.ended_at = null; save(s); return out(c);
   }
   if (name === 'stop_report_card_block') { const [c, b] = find(data.id); b.ended_at = fmtTs(Math.min(window.__true(), Date.parse(b.window_end_utc.replace(' ','T') + 'Z'))); save(s); return out(c); }
-  if (name === 'finalize_report_card') {
+  if (name === 'finalize_report_card') { window.__fins = (window.__fins || 0) + 1;
     const c = Object.values(s).find(x => x.id === data.card_id); const m = missingOf(c); if (m.length) return {error:'The card is not complete yet.', missing:m};
     c.status = 'complete'; c.locked = true; c.finalized_at = fmtTs(window.__true()); c.grade_snapshot = Object.assign({computed_at:c.finalized_at, alignment:{score:67}}, preview); c.grade_preview = null; save(s); return out(c);
   }
   if (name === 'reopen_report_card') { const c = Object.values(s).find(x => x.id === data.card_id); c.status = 'draft'; c.locked = false; c.finalized_at = null; c.grade_snapshot = null; c.grade_preview = preview; save(s); return out(c); }
   if (name === 'toggle_report_card_mantra_check') return {success:true};
+  if (name === 'get_report_card_history') return { streak: 2, cards: [
+    { id: 1, card_date: '2026-12-22', status: 'complete', status_label: 'final', missing_hint: null, missing: [], effective_grade: 'B', effective_grade_source: 'manual', pnl: null, pnl_auto: 5, block_count: 4, alignment_score: null },
+    { id: 2, card_date: '2026-12-21', status: 'draft', status_label: 'draft', missing_hint: '3 blocks ungraded', missing: ['Grade for block "London" (09:00-13:00)'], effective_grade: null, effective_grade_source: null, pnl: null, pnl_auto: 0, block_count: 4, alignment_score: null },
+    { id: 3, card_date: '2026-12-20', status: 'draft', status_label: 'draft', missing_hint: 'no goal', missing: ['Primary goal'], effective_grade: null, effective_grade_source: null, pnl: null, pnl_auto: 0, block_count: 4, alignment_score: null },
+    { id: 4, card_date: '2026-12-19', status: 'draft', status_label: 'empty', missing_hint: null, missing: ['Primary goal'], effective_grade: null, effective_grade_source: null, pnl: null, pnl_auto: 0, block_count: 4, alignment_score: null },
+    { id: 5, card_date: '2026-12-18', status: 'draft', status_label: 'draft', missing_hint: 'ready to finalize', missing: [], effective_grade: null, effective_grade_source: null, pnl: null, pnl_auto: 0, block_count: 4, alignment_score: null }] };
   if (name === 'get_report_card_review') {
     (window.__reviews = window.__reviews || []).push(data); const c = Object.values(s).find(x => x.id === data.card_id);
     return { computed_from: 'Computed from your current data', card_date: c.card_date, locked: !!c.locked,
@@ -274,11 +280,34 @@ const badge = await page.evaluate(() => {
 check('guard badge on today\'s card says "today"', [badge.today[0], badge.today[1].includes('4/2 today'), badge.today[1].includes('that day')], ['inline-block', true, false]);
 check('guard badge on a past card says "that day", never "today"', [badge.past[0], badge.past[1].includes('4/2 that day'), badge.past[1].includes('today')], ['inline-block', true, false]);
 
+// ── History: Missing hint on draft rows, "empty" for empty days, nothing extra on final rows ──
+await page.evaluate(() => showRcView('history'));
+await page.waitForFunction(() => document.querySelectorAll('#rc-history-body tr').length === 5);
+const rows = await page.evaluate(() => [...document.querySelectorAll('#rc-history-body tr')].map(tr => ({ date: tr.cells[0].textContent, status: tr.cells[5].textContent.trim(), badge: tr.cells[5].querySelector('.badge').textContent, title: (tr.cells[5].querySelector('.rc-grade-k') || {}).title || null, grade: tr.cells[1].textContent.trim() })));
+check('final row: "final", no hint, manual grade label kept', [rows[0].badge, rows[0].status, rows[0].grade], ['final', 'final', 'B manual']);
+check('draft row with a goal and 1 of 4 graded shows "3 blocks ungraded" and the full list on hover', [rows[1].badge, rows[1].status, rows[1].title], ['draft', 'draft 3 blocks ungraded', 'Grade for block "London" (09:00-13:00)']);
+check('draft row with no goal shows "no goal"', [rows[2].badge, rows[2].status], ['draft', 'draft no goal']);
+check('empty day shows "empty", not "draft", with no hint', [rows[3].badge, rows[3].status], ['empty', 'empty']);
+await page.evaluate(() => window.__saves = []);
+await page.click('#rc-history-body tr:nth-child(2)');
+await page.waitForFunction(() => document.getElementById('rc-date-input').value === '2026-12-21');
+check('clicking a draft row opens that card', [await page.evaluate(() => document.getElementById('rc-view-card').classList.contains('active')), await page.evaluate(() => window.__saves.length)], [true, 0]);
+await load(page, '2026-12-22');
+await page.waitForFunction(() => document.getElementById('rc-status-badge').textContent === 'final');
+
 // ── Reopen warns, unlocks, leaves my grade alone ─────────────────────────────────
 await page.evaluate(() => { window.__confirms = []; });
 await page.click('#rc-reopen-btn');
 await page.waitForFunction(() => document.getElementById('rc-status-badge').textContent === 'draft');
 check('Reopen warns that the grade will be recalculated, then unlocks with my grade intact', [(await page.evaluate(() => window.__confirms.at(-1))).includes('recalculated'), await page.inputValue('#rc-overall-grade'), await page.locator('#rc-overview').isDisabled()], [true, 'D', false]);
+
+// ── "ready to finalize" is a link to the card, scrolled to the Finalize button, not a finalize ──
+await page.evaluate(() => { window.__fins = 0; window.__confirms = []; showRcView('history'); });
+await page.waitForFunction(() => document.querySelectorAll('#rc-history-body tr').length === 5);
+check('the "ready to finalize" row shows a link, other draft hints stay plain text', await page.evaluate(() => [document.querySelectorAll('#rc-history-body a').length, document.querySelector('#rc-history-body a').textContent]), [1, 'ready to finalize →']);
+await page.click('#rc-history-body a');
+await page.waitForFunction(() => document.getElementById('rc-date-input').value === '2026-12-18' && document.activeElement && document.activeElement.id === 'rc-finalize-btn');
+check('the link opens that card with the Finalize button focused, and finalizes nothing', [await page.evaluate(() => document.getElementById('rc-view-card').classList.contains('active')), await page.evaluate(() => window.__fins), await page.evaluate(() => window.__confirms.length)], [true, 0, 0]);
 
 // ── Old locked card: no invented grade ───────────────────────────────────────────
 await load(page, '2026-12-19');

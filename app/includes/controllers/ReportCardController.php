@@ -892,7 +892,8 @@ class ReportCardController {
         // per history row instead of per single card.
         $snapCols = $this->columnsReady() ? 'rc.finalized_at, rc.computed_grade, rc.computed_score, rc.alignment_rule_score,' : '';
         $s = $this->db->prepare(
-            "SELECT rc.id, rc.card_date, rc.overall_grade, rc.pnl, rc.status, $snapCols
+            "SELECT rc.id, rc.card_date, rc.overall_grade, rc.pnl, rc.status, rc.primary_goal, rc.learned, rc.changes_needed, rc.easiest_money_trade, rc.overview, rc.wins, rc.morning_temperature, rc.sleep_quality, $snapCols
+                    (SELECT COUNT(*) FROM trades t2 WHERE t2.challenge_id=rc.challenge_id AND t2.trade_date=rc.card_date) AS trade_count,
                     (SELECT COALESCE(SUM(t.net_pnl),0) FROM trades t WHERE t.challenge_id=rc.challenge_id AND t.trade_date=rc.card_date AND t.result IN ('Win','Loss','Break Even')) AS pnl_auto,
                     (SELECT COUNT(*) FROM report_card_blocks b WHERE b.card_id=rc.id) AS block_count,
                     (SELECT alignment_score FROM report_card_ai_reviews r WHERE r.card_id=rc.id AND r.status='complete' ORDER BY r.created_at DESC LIMIT 1) AS alignment_score
@@ -903,7 +904,26 @@ class ReportCardController {
         $s->bindValue(3, $limit, PDO::PARAM_INT);
         $s->execute();
         $cards = $s->fetchAll();
+        // Three grouped reads for every row at once, never one query per card.
+        $blocksBy = []; $checksBy = []; $tickersBy = [];
+        if ($cards) {
+            $in = implode(',', array_map(fn($c) => (int)$c['id'], $cards));
+            $startedCol = $this->columnsReady() ? ', started_at' : '';
+            $dateOf = array_column($cards, 'card_date', 'id');
+            foreach ($this->db->query("SELECT card_id, label, grade, comments, start_utc, end_utc$startedCol FROM report_card_blocks WHERE card_id IN ($in) ORDER BY card_id, sort_order, id")->fetchAll() as $b) {
+                $w = reportCardBlockWindow($dateOf[(int)$b['card_id']], $b['start_utc'], $b['end_utc']);
+                $blocksBy[(int)$b['card_id']][] = ['label' => $b['label'], 'grade' => $b['grade'], 'comments' => $b['comments'], 'started' => ($b['started_at'] ?? null) !== null,
+                    'start_local' => $this->toLocalTime($w[0]), 'end_local' => $this->toLocalTime($w[1])];
+            }
+            foreach ($this->db->query("SELECT card_id, COUNT(*) n FROM report_card_mantra_checks WHERE card_id IN ($in) GROUP BY card_id")->fetchAll() as $r) $checksBy[(int)$r['card_id']] = (int)$r['n'];
+            foreach ($this->db->query("SELECT card_id, COUNT(*) n FROM report_card_tickers WHERE card_id IN ($in) GROUP BY card_id")->fetchAll() as $r) $tickersBy[(int)$r['card_id']] = (int)$r['n'];
+        }
         foreach ($cards as &$c) {
+            $st = rcHistoryStatus($c, $blocksBy[(int)$c['id']] ?? [], (int)$c['trade_count'], $checksBy[(int)$c['id']] ?? 0, $tickersBy[(int)$c['id']] ?? 0);
+            $c['status_label'] = $st['label'];
+            $c['missing_hint'] = $st['hint'];
+            $c['missing'] = $st['missing'];
+            foreach (['primary_goal', 'learned', 'changes_needed', 'easiest_money_trade', 'overview', 'wins', 'morning_temperature', 'sleep_quality'] as $f) unset($c[$f]);
             $computed = $c['status'] === 'complete' ? ($c['computed_grade'] ?? null) : null;
             $c['effective_grade'] = $c['overall_grade'] ?: $computed;
             $c['effective_grade_source'] = $c['overall_grade'] ? 'manual' : ($computed ? 'computed' : null);

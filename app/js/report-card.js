@@ -704,7 +704,7 @@ async function loadRcHistory() {
           <td class="${c.pnl >= 0 ? 'pnl-pos' : 'pnl-neg'}">${c.pnl != null ? fmt(c.pnl) : '—'}</td>
           <td>${c.pnl_auto != null ? fmt(c.pnl_auto) : '—'}</td>
           <td>${c.block_count}</td>
-          <td><span class="badge ${c.status === 'complete' ? 'badge-win' : 'badge-medium'}">${c.status === 'complete' ? 'final' : 'draft'}</span></td>
+          <td><span class="badge ${c.status_label === 'final' ? 'badge-win' : (c.status_label === 'empty' ? 'badge-be' : 'badge-medium')}">${escapeHtml(c.status_label || (c.status === 'complete' ? 'final' : 'draft'))}</span>${c.missing_hint === 'ready to finalize' ? ` <a href="#" class="rc-grade-k" style="color:var(--fc-primary);font-weight:600" onclick="event.preventDefault();event.stopPropagation();rcOpenFromHistory('${c.card_date}', true)">ready to finalize →</a>` : (c.missing_hint ? ` <span class="rc-grade-k" title="${escapeHtml((c.missing || []).join('; '))}">${escapeHtml(c.missing_hint)}</span>` : '')}</td>
           <td>${c.alignment_score != null ? c.alignment_score : '—'}</td>
         </tr>
     `).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--text3)">No cards yet.</td></tr>';
@@ -717,9 +717,11 @@ async function loadRcHistory() {
         options: chartOpts(),
     });
 }
-function rcOpenFromHistory(date) {
+async function rcOpenFromHistory(date, toFinalize) {
     showRcView('card');
-    loadReportCard(date);
+    await loadReportCard(date);
+    const b = document.getElementById('rc-finalize-btn');
+    if (toFinalize && b && b.style.display !== 'none') { b.scrollIntoView({ block: 'center' }); b.focus(); toast('Check the grade, then press Finalize', 'info'); }
 }
 
 // ── TEMPLATES ────────────────────────────────────────────

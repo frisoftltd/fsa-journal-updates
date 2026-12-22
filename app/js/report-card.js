@@ -117,7 +117,7 @@ function renderReportCard() {
     const guardBadge = document.getElementById('rc-guard-badge');
     if (guard && guard.exceeded) {
         guardBadge.style.display = 'inline-block';
-        guardBadge.textContent = `⚠ ${guard.trades_today}/${guard.max_trades_day ?? '—'} today · ${guard.trades_week}/${guard.max_trades_week ?? '—'} week`;
+        guardBadge.textContent = `⚠ ${guard.trades_today}/${guard.max_trades_day ?? '—'} ${c.card_date === c.today_kigali ? 'today' : 'that day'} · ${guard.trades_week}/${guard.max_trades_week ?? '—'} week`;
     } else {
         guardBadge.style.display = 'none';
     }

@@ -262,6 +262,18 @@ check('moving to another day clears the review so it is never shown against the 
 await load(page, '2026-12-22');
 await page.waitForFunction(() => document.getElementById('rc-status-badge').textContent === 'final');
 
+// ── Guard badge: "today" only on today's card, "that day" on any other date ──
+const badge = await page.evaluate(() => {
+  const g = { trades_today: 4, trades_week: 9, max_trades_day: 2, max_trades_week: 40, exceeded: true };
+  const read = (date) => { rcCard.card_date = date; rcCard.trade_count_guard = g; renderReportCard(); const b = document.getElementById('rc-guard-badge'); return [b.style.display, b.textContent]; };
+  const real = rcCard.card_date, today = rcCard.today_kigali;
+  const out = { today: read(today), past: read('2026-12-20') };
+  rcCard.card_date = real; rcCard.trade_count_guard = null; renderReportCard();
+  return out;
+});
+check('guard badge on today\'s card says "today"', [badge.today[0], badge.today[1].includes('4/2 today'), badge.today[1].includes('that day')], ['inline-block', true, false]);
+check('guard badge on a past card says "that day", never "today"', [badge.past[0], badge.past[1].includes('4/2 that day'), badge.past[1].includes('today')], ['inline-block', true, false]);
+
 // ── Reopen warns, unlocks, leaves my grade alone ─────────────────────────────────
 await page.evaluate(() => { window.__confirms = []; });
 await page.click('#rc-reopen-btn');

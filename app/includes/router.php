@@ -101,6 +101,7 @@ $routes = [
     'get_ai_reviews'         => ['ReportCardAiController', 'getReviews'],
     'get_ai_review'          => ['ReportCardAiController', 'getReview'],
     'acknowledge_ai_finding' => ['ReportCardAiController', 'acknowledgeFinding'],
+    'get_report_card_review' => ['ReportCardReviewController', 'run'],
     // Backtesting Chart (Phase 1a) — read-only, MySQL only, never calls Bybit
     'get_symbols'            => ['ChartController', 'getSymbols'],
     'get_candles'            => ['ChartController', 'getCandles'],

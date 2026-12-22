@@ -118,7 +118,7 @@ const IMPERSONATION_READ_ACTIONS = [
     'get_user', 'get_challenges', 'get_active_challenge', 'get_ladder_tiers', 'get_trades', 'get_stats', 'get_alerts',
     'calculate_risk', 'size_preview', 'auto_risk_preview', 'get_risk_status', 'custom_risk_preview', 'get_pairs',
     'get_strategy_trades', 'get_strategy_stats', 'get_reviews', 'get_review_periods', 'get_strategies', 'get_leaderboard',
-    'get_report_card_history', 'get_report_card_mantras', 'get_ai_reviews', 'get_ai_review', 'get_symbols', 'get_candles',
+    'get_report_card_history', 'get_report_card_mantras', 'get_ai_reviews', 'get_ai_review', 'get_report_card_review', 'get_symbols', 'get_candles',
     'get_backtest_sessions', 'get_backtest_session', 'get_backtest_results', 'get_backtest_symbol_range', 'get_backtest_candles',
     'get_backtest_drawings', 'get_drawing_defaults', 'get_gate1_settings',
 ];
@@ -417,12 +417,12 @@ function weekBounds(string $date): array {
  * neither the v3.17.0 nor v3.17.1 briefing specified what happens when more than one
  * limit is breached at once.
  */
-function tradeLimitStatus(PDO $db, int $challengeId): array {
+function tradeLimitStatus(PDO $db, int $challengeId, ?string $date = null): array {
     $ls = $db->prepare("SELECT max_trades_day, max_trades_week, max_losses_day, daily_loss_usd FROM challenge_limits WHERE challenge_id=?");
     $ls->execute([$challengeId]);
     $limits = $ls->fetch() ?: ['max_trades_day' => null, 'max_trades_week' => null, 'max_losses_day' => null, 'daily_loss_usd' => null];
 
-    $today = appTodayKigali();
+    $today = $date ?? appTodayKigali(); // a card passes its own date, everyone else gets today
     [$monday, $sunday] = weekBounds($today);
 
     $td = $db->prepare("SELECT COUNT(*) FROM trades WHERE challenge_id=? AND trade_date=?");

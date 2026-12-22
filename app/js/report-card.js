@@ -76,6 +76,7 @@ async function loadReportCard(date) {
     rcCard = await api('get_report_card&date=' + rcCurrentDate);
     rcClockOffsetMs = rcCard.server_now_ms - Date.now();
     renderReportCard();
+    resetRcInternalReview();
     await loadRcTemplates();
     loadRcReviews();
     refreshReportCardDot();
@@ -571,6 +572,47 @@ async function deleteRcTickerImage(id) {
     if (!confirm('Delete this image?')) return;
     await api('delete_report_card_ticker_image', 'POST', { id });
     loadReportCard(rcCurrentDate);
+}
+
+// ── INTERNAL REVIEW (rule-based, read-only, nothing stored) ──
+const RC_REVIEW_IDLE = '<div style="color:var(--text3);font-size:12px">Works on any card, finished or not. It reads your data and applies fixed rules, with no outside service.</div>';
+function resetRcInternalReview() {
+    const p = document.getElementById('rc-internal-review-panel');
+    if (p) p.innerHTML = RC_REVIEW_IDLE;
+}
+async function runRcInternalReview() {
+    if (!rcCard) return;
+    const btn = document.getElementById('rc-run-internal-review-btn');
+    btn.disabled = true; btn.textContent = 'Running…';
+    try {
+        const r = await api('get_report_card_review', 'POST', { card_id: rcCard.id });
+        renderRcInternalReview(r);
+    } finally {
+        btn.disabled = false; btn.textContent = 'Run Review';
+    }
+}
+function rcRevSection(title, items, emptyText) {
+    const li = (items || []).map(f => `<li>${escapeHtml(f.text)}</li>`).join('');
+    return `<div class="rc-rev-h">${escapeHtml(title)}</div>` + (li ? `<ul class="rc-rev-list">${li}</ul>` : `<div style="color:var(--text3);font-size:12px">${escapeHtml(emptyText)}</div>`);
+}
+function renderRcInternalReview(r) {
+    const panel = document.getElementById('rc-internal-review-panel');
+    if (!r || r.error) { panel.innerHTML = `<div class="alert alert-danger">${escapeHtml((r && r.error) || 'The review could not run.')}</div>`; return; }
+    const s = r.summary;
+    const head = [
+        `Grade: ${s.score != null ? s.score + ' / 100 (' + s.grade + ')' : 'no breakdown'}`,
+        `Your grade: ${s.manual_grade || '—'}`,
+        `Alignment (rules): ${s.alignment_rule != null ? s.alignment_rule + ' / 100' : '—'}`,
+        `Trades: ${s.trades.with_time} timed, ${s.trades.in_blocks} in a block, ${s.trades.outside} outside` + (s.trades.no_entry_time ? `, ${s.trades.no_entry_time} with no entry time` : ''),
+    ].map(t => `<span style="margin-right:18px">${escapeHtml(t)}</span>`).join('');
+    let h = `<div style="font-size:11px;color:var(--text3);margin-bottom:8px">${escapeHtml(r.computed_from)}. Nothing is saved.</div><div style="font-size:13px;margin-bottom:4px">${head}</div>`;
+    h += rcRevSection('What went well', r.went_well, 'Nothing to report yet.');
+    h += rcRevSection('What needs attention', r.needs_attention, 'Nothing flagged.');
+    h += rcRevSection('Not filled in yet', r.not_filled, 'Everything is filled in.');
+    if (r.compared) h += rcRevSection('Compared with recent days (' + r.compared.dates.length + ' finalized)', r.compared.findings, '');
+    h += `<div class="rc-rev-h">One suggested next action</div>` + (r.next_action ? `<div class="rc-rev-next">${escapeHtml(r.next_action.text)}</div>` : '<div style="color:var(--text3);font-size:12px">No grade breakdown to rank.</div>');
+    if ((r.notes || []).length) h += `<div style="font-size:11px;color:var(--text3);margin-top:12px">${r.notes.map(n => escapeHtml(n)).join('<br>')}</div>`;
+    panel.innerHTML = h;
 }
 
 // ── AI REVIEW ────────────────────────────────────────────

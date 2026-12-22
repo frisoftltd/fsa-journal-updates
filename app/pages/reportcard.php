@@ -143,6 +143,16 @@
 
       <div class="card" style="margin-bottom:16px">
         <div class="card-title">
+          Review <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--text3)">computed from your current data, nothing is saved</span>
+          <button class="btn btn-primary btn-sm" id="rc-run-internal-review-btn" onclick="runRcInternalReview()">Run Review</button>
+        </div>
+        <div id="rc-internal-review-panel">
+          <div style="color:var(--text3);font-size:12px">Works on any card, finished or not. It reads your data and applies fixed rules, with no outside service.</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-title">
           AI Review
           <span style="display:flex;gap:6px">
             <button class="btn btn-ghost btn-sm" onclick="loadRcReviews()">↻ Refresh</button>

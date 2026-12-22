@@ -78,6 +78,13 @@ async function api(action, method, data) {
   }
   if (name === 'reopen_report_card') { const c = Object.values(s).find(x => x.id === data.card_id); c.status = 'draft'; c.locked = false; c.finalized_at = null; c.grade_snapshot = null; c.grade_preview = preview; save(s); return out(c); }
   if (name === 'toggle_report_card_mantra_check') return {success:true};
+  if (name === 'get_report_card_review') {
+    (window.__reviews = window.__reviews || []).push(data); const c = Object.values(s).find(x => x.id === data.card_id);
+    return { computed_from: 'Computed from your current data', card_date: c.card_date, locked: !!c.locked,
+      summary: { grade_source: 'snapshot', score: 77, grade: 'B', manual_grade: 'D', alignment_rule: 67, trades: { with_time: 3, in_blocks: 2, outside: 1, no_entry_time: 1 } },
+      went_well: [{ key: 'a', text: '3 of 4 blocks graded <b>bold</b>' }], needs_attention: [{ key: 'b', text: '1 trade outside every block' }], not_filled: [],
+      compared: { dates: ['2026-12-21'], findings: [{ key: 't', text: 'Computed score 77 against 70' }] }, next_action: { key: 'loss_blocks', text: 'Review block "London"' }, notes: ['Grade comes from the snapshot'] };
+  }
   return {success:true};
 }
 `;
@@ -238,6 +245,22 @@ check('finalized card: every field disabled, banner shown, Reopen shown, Finaliz
 const gp = await page.textContent('#rc-grade-panel');
 check('grade panel shows my grade D next to the computed grade, from the snapshot', [gp.includes('Your grade'), gp.includes('Computed grade'), gp.includes('Snapshot taken when this card was finalized'), await page.inputValue('#rc-overall-grade')], [true, true, true, 'D']);
 check('typing into a locked field does not trigger a save', await (async () => { await page.evaluate(() => { window.__saves = []; document.getElementById('rc-overview').dispatchEvent(new Event('input')); }); await page.waitForTimeout(1800); return page.evaluate(() => window.__saves.length); })(), 0);
+
+// ── Internal review: works on a locked card, shows what it computed, saves nothing ──
+await page.evaluate(() => { window.__saves = []; window.__reviews = []; });
+check('Run Review is enabled on a finalized, locked card', await page.evaluate(() => !document.getElementById('rc-run-internal-review-btn').disabled), true);
+await page.click('#rc-run-internal-review-btn');
+await page.waitForFunction(() => document.getElementById('rc-internal-review-panel').textContent.includes('What went well'));
+const rv = await page.evaluate(() => ({ text: document.getElementById('rc-internal-review-panel').textContent, html: document.getElementById('rc-internal-review-panel').innerHTML, req: window.__reviews, saves: window.__saves.length, btn: document.getElementById('rc-run-internal-review-btn').textContent, off: document.getElementById('rc-run-internal-review-btn').disabled }));
+check('review shows every section, the source line and "nothing is saved"', ['What went well', 'What needs attention', 'Not filled in yet', 'Compared with recent days', 'One suggested next action', 'Computed from your current data', 'Nothing is saved'].every(t => rv.text.includes(t)), true);
+check('review shows the grade, your grade, rule alignment and the trade counts', ['Grade: 77 / 100 (B)', 'Your grade: D', 'Alignment (rules): 67 / 100', '3 timed, 2 in a block, 1 outside, 1 with no entry time'].every(t => rv.text.includes(t)), true);
+check('review text is escaped, not injected as HTML', [rv.html.includes('<b>bold</b>'), rv.text.includes('<b>bold</b>')], [false, true]);
+check('review sends only the card id, saves nothing, and the button comes back', [rv.req.length, Object.keys(rv.req[0]), rv.saves, rv.btn, rv.off], [1, ['card_id'], 0, 'Run Review', false]);
+await page.evaluate(() => rcShiftDay(-1));
+await page.waitForFunction(() => document.getElementById('rc-date-input').value === '2026-12-21');
+check('moving to another day clears the review so it is never shown against the wrong card', await page.evaluate(() => document.getElementById('rc-internal-review-panel').textContent.includes('What went well')), false);
+await load(page, '2026-12-22');
+await page.waitForFunction(() => document.getElementById('rc-status-badge').textContent === 'final');
 
 // ── Reopen warns, unlocks, leaves my grade alone ─────────────────────────────────
 await page.evaluate(() => { window.__confirms = []; });

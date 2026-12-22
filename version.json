@@ -1,22 +1,23 @@
 {
-    "current_version": "3.42.0",
+    "current_version": "3.43.0",
     "release_date": "2026-12-22",
     "changelog": [
-        "Report Card session timer: each block has Start and Stop. After Start the row shows a live countdown to the end of its window (\"Starts in\" before the window opens, \"Ends in\" during it, then \"Session ended\" with a flash and an optional sound that is off by default). The countdown is computed from stored start and server times, so it stays correct after a reload, a closed tab or a wrong laptop clock. Only one block runs at a time, and time spent is shown after a block ends.",
-        "Report Card Save and Finalize. A draft always lists what is missing (the goal, and each block without a grade). Finalize locks the card; the lock is enforced by the API, and Reopen unlocks it after a warning. Editing a finalized card no longer silently flips it back to draft. Autosave runs while you type and the page warns before you leave with unsaved changes.",
-        "Computed grade and rule-based alignment, shown beside your own grade with every component's points. Finalize stores a snapshot (formula version, weights, band cut-offs) that is never recomputed while the card is locked, and never overwrites your own grade. Weights and bands live in one constants block.",
-        "\"Today\" on the Report Card now follows the Kigali date like the server, whatever the browser's timezone is. History shows the effective grade labelled manual or computed.",
-        "Fixed: a header autosave could rebuild the block list and swallow a click, and could replace text typed while the save was in flight."
+        "Report Card: new \"Run Review\" button. It reads the card and applies fixed rules, so it has no outside service, no key, no daily limit and no cost, and it saves nothing. It works on any card, finished or not.",
+        "The review lists what went well, what needs attention, what is not filled in yet, how the day compares with the last 5 finalized days, and one suggested next action (the largest point loss in the grade breakdown). Every finding states the numbers it is based on.",
+        "On a finalized card the review uses the stored grade breakdown and says so when today's trade data differs from it. Trades with no entry time are named on their own line. Cards from before the session timer do not get a \"never started in the timer\" finding.",
+        "Fixed: the trade-count guard on a Report Card used today's trade counts instead of the card's own date, so a reopened or late-finalized past card could be graded against the wrong day. It now uses the card's date. Cards already finalized keep their stored grade and snapshot unchanged.",
+        "The existing AI review and its limit are unchanged."
     ],
-    "release_notes": "BACK UP THE DATABASE BEFORE APPLYING: Update Now only writes files and never touches the database, and a migration cannot be rolled back. After Update Now, open Admin > Updates: migration 2026_12_22_0001_report_card_sessions_and_finalize.sql shows as pending; press Run migrations to apply it. Until it runs, the Report Card page still works but Start and Finalize stay off with a notice. The migration adds seven nullable columns with no backfill and changes no existing row: report_card_blocks.started_at and ended_at, and report_cards.finalized_at, computed_score, computed_grade, grade_breakdown and alignment_rule_score. Existing cards that were already complete become locked until you press Reopen, and they have no computed grade (it is never calculated retroactively). Reopening a card and finalizing again recalculates its computed grade; your own grade is never changed. Rollback: roll back only the code from Admin > Updates (the earlier code ignores the new columns). To remove the columns, run ALTER TABLE report_card_blocks DROP COLUMN started_at, DROP COLUMN ended_at; then ALTER TABLE report_cards DROP COLUMN finalized_at, DROP COLUMN computed_score, DROP COLUMN computed_grade, DROP COLUMN grade_breakdown, DROP COLUMN alignment_rule_score; this discards recorded session times and grade snapshots. Tested against MySQL 8.4.3 and MariaDB 12.3 locally (the migration runs through the Updates panel's own runner); not run against the live database or in a real browser session.",
+    "release_notes": "No migration in this release and no database change. Update Now is all that is needed. The new review is read-only and also works while viewing as another user. The guard fix changes only new calculations: a card finalized earlier keeps its stored snapshot until you Reopen and Finalize it again, and a past card finalized on a later day than its date may carry a guard flag from the wrong day until then. Tested against MySQL 8.4.3 and MariaDB 12.3 locally; not run against the live database or in a real browser session.",
     "files": [
-        {"path": "includes/report_card_grade.php", "critical": false},
+        {"path": "css/style.css", "critical": false},
         {"path": "includes/controllers/ReportCardController.php", "critical": false},
+        {"path": "includes/controllers/ReportCardReviewController.php", "critical": false},
+        {"path": "includes/helpers.php", "critical": false},
+        {"path": "includes/report_card_review.php", "critical": false},
         {"path": "includes/router.php", "critical": false},
         {"path": "js/report-card.js", "critical": false},
-        {"path": "css/style.css", "critical": false},
-        {"path": "pages/reportcard.php", "critical": false},
-        {"path": "migrations/2026_12_22_0001_report_card_sessions_and_finalize.sql", "critical": false}
+        {"path": "pages/reportcard.php", "critical": false}
     ],
     "db_migrations": []
 }

@@ -305,7 +305,7 @@ class ReportCardController {
         // ── Trade-count guard (§5, judgment call 4 above: reads challenge_limits, never hardcoded) ──
         $guard = null;
         if ($chId > 0) {
-            $status = tradeLimitStatus($this->db, $chId);
+            $status = tradeLimitStatus($this->db, $chId, $date);
             $guard = [
                 'trades_today' => $status['trades_today'],
                 'trades_week' => $status['trades_week'],

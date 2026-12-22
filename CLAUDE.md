@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-22 (v3.42.0 — Report Card session timer, finalize and computed grade)
+**Last Updated:** 2026-12-22 (v3.43.0 — Report Card internal review, finalize guard date fix)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.42.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.43.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -1078,6 +1078,14 @@ boundaries. **Could not test the real SMTP send or anything against a real MySQL
 live check (a reset email to a real inbox, then the full flow) is the real verification this
 needs. `php -l` clean on every changed/new file.
 
+### Report Card internal review (v3.43.0)
+
+- **What it is:** `get_report_card_review` (`ReportCardReviewController::run`, rules in `includes/report_card_review.php`) is a rule-based review computed live from the card's data on every call. No outside service, no key, no cap, nothing stored, no migration. The existing AI review (`run_ai_review`, 3 per day) is separate and unchanged. It is named `get_` and is on the View-as read-only list, because it writes nothing (`tests/report_card_review_controller_test.php` proves it).
+- **Sections:** went well, needs attention, not filled in yet, compared with the last 5 finalized days, one next action (the largest point loss in the grade breakdown, ties in the order blocks, mantras, discipline, adherence). Every finding states its numbers. Free text is only checked for empty, and for the exact same "Changes I need to make" text across days.
+- **Sources:** a finalized card's grade and loss rule come from its stored snapshot (`grade_breakdown`), trade facts are live, and a note says when they differ. An old finalized card with no snapshot says there is no breakdown to rank. The guard is counted for the card's own date and week. Trades with no `time_in` get their own line. "Never started in the timer" is skipped for cards dated before `RC_TIMER_START_DATE` (2026-12-22) and for complete cards with no `finalized_at`. On a card that is not today, one line says the mantra list is today's.
+- **Guard date fix:** `tradeLimitStatus($db, $challengeId, ?$date)` takes an optional date (default today, so its other callers are unchanged) and `ReportCardController::buildCardPayload()` passes the card's date. Before this a past card reopened and finalized later took its guard flag from today's counts. Stored snapshots are never rewritten. `tests/report_card_finalize_guard_repro.php` is the regression test.
+- **Tests:** `php app/tests/report_card_review_test.php` (rules, no DB), `php app/tests/report_card_review_controller_test.php` (real HTTP with network functions disabled), `php app/tests/report_card_finalize_guard_repro.php`. `tests/rc_test_harness.php` is the shared throwaway-DB setup used by the three controller tests. `tests/manifest_from_git.php` derives the expected manifest from git.
+
 ### Report Card: session timer, finalize, computed grade (v3.42.0)
 
 - **Timer:** `start_report_card_block`/`stop_report_card_block` store `started_at`/`ended_at` (UTC). The browser counts down from those and the payload's `server_now_ms` (`js/report-card.js::rcBlockClock()`, pure), never a ticking counter, so reload, a closed tab or a wrong laptop clock cannot skew it. Start is allowed only on today's card (Kigali date) for a block whose window has not ended, and only one block runs at a time (`stop_current` confirms stopping the other). There is no Pause. Time spent = overlap of the run with the block window.
@@ -1292,6 +1300,7 @@ fundedcontrol.com/
 │   ├── bitfunded_parser.php       ← Bitfunded paste-import parsing (self-tested)
 │   ├── hyro_parser.php            ← HyroTrader paste-import parsing (pure, no DB; tests/hyro_parser_test.php)
 │   ├── screenshots.php            ← Trade screenshot labels, cap and merge rules (pure; tests/trade_screenshots_test.php)
+│   ├── report_card_review.php     ← Report Card internal review rules (pure; tests/report_card_review_test.php)
 │   ├── report_card_grade.php      ← Report Card grade weights/bands (constants block), alignment rule, finalize checklist (pure; tests/report_card_grade_test.php)
 │   ├── bybit_client.php           ← Bybit kline client (self-tested)
 │   ├── backtest_engine.php        ← Pure fill/P&L/drawdown math (self-tested)
@@ -1576,7 +1585,7 @@ File uploads go through `fetch()` directly with `FormData`.
 | Import | `import_trades` (Excel, max 500), Bitfunded paste import via `BitfundedImportController`, `preview_hyro_import`/`confirm_hyro_import` via `HyroImportController` (v3.40.0) |
 | Strategy | `get_strategy_trades`, `get_strategy_stats`, `add_strategy_trade`, `delete_strategy_trade` |
 | Reviews | `get_reviews`, `save_review` (legacy); `ReviewEngineController` for the generated insights feed |
-| Report Card | `get_report_card`, `save_report_card`, `finalize_report_card`, `reopen_report_card`, `start_report_card_block`, `stop_report_card_block`, `get_report_card_history`, block/template/mantra/ticker CRUD, `run_ai_review`, `run_weekly_ai_review`, `get_ai_reviews`, `acknowledge_ai_finding` |
+| Report Card | `get_report_card`, `save_report_card`, `finalize_report_card`, `reopen_report_card`, `start_report_card_block`, `stop_report_card_block`, `get_report_card_history`, block/template/mantra/ticker CRUD, `run_ai_review`, `run_weekly_ai_review`, `get_ai_reviews`, `acknowledge_ai_finding`, `get_report_card_review` |
 | Backtesting | `get_backtest_session`, `get_backtest_results` (metrics/trade-list for the Results page), `get_backtest_candles`, `backtest_advance`, `backtest_rewind`, `backtest_place_order`, `backtest_cancel_order`, `backtest_close_position`, drawing CRUD via `BacktestDrawingController`, `get_gate1_settings`/`save_gate1_settings` via `Gate1SettingsController` |
 | Admin (v3.36.0) | `get_admin_users`, `admin_approve_user`, `admin_reject_user`, `admin_suspend_user`, `admin_reactivate_user`, `admin_resend_activation` (v3.36.1), `get_admin_overview`, `get_admin_audit`, `admin_bulk_reject` (v3.37.0), `admin_delete_user`, `admin_bulk_delete`, `admin_impersonate_start`, `get_admin_me` (v3.39.0) — all via `AdminController`, gated by `requireAdmin()` in its constructor |
 
@@ -1805,7 +1814,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.42.0
+Current Version: v3.43.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

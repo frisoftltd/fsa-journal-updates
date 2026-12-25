@@ -262,8 +262,8 @@ class HyroImportController {
             "INSERT INTO trades
                 (user_id, challenge_id, trade_date, session, time_in, time_out, pair, direction,
                  entry_price, stop_loss, take_profit, exit_price, lot_size, fees, funding, pnl, net_pnl,
-                 result, exit_reason, source, external_source, external_id, external_fingerprint)
-             VALUES (?,?,?,NULL,?,?,?,?, ?,NULL,NULL,?,?,?,?,?,?, ?,?,'import','hyro',?,?)"
+                 result, exit_reason, source, external_source, external_id, external_fingerprint, r_multiple)
+             VALUES (?,?,?,NULL,?,?,?,?, ?,NULL,NULL,?,?,?,?,?,?, ?,?,'import','hyro',?,?,NULL)"
         )->execute([
             $this->uid, $challenge['id'], $t['trade_date'], $t['time_in_utc'], $t['time_out_utc'], $t['symbol'], $t['direction'],
             $t['entry_price'], $t['exit_price'], $t['qty'], $t['fees'], $t['funding'], $t['pnl'], $t['net_pnl'],

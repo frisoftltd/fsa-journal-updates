@@ -68,11 +68,11 @@ function renderReviewMetrics(m) {
     document.getElementById('rv-m-trades').textContent = m.trades_closed;
     document.getElementById('rv-m-winrate').textContent = m.trades_closed ? fmtPct(m.win_rate) : '—';
     const rEl = document.getElementById('rv-m-avgr');
-    rEl.textContent = m.trades_closed ? fmtR(m.avg_r) : '—';
-    rEl.className = 'kpi-val ' + (m.avg_r >= 0 ? 'green' : 'red');
+    rEl.textContent = m.trades_closed ? fmtR(m.avg_r) + (m.r_n !== undefined ? ` (${m.r_n} of ${m.trades_closed})` : '') : '—';
+    rEl.className = 'kpi-val ' + (m.avg_r !== null && m.avg_r >= 0 ? 'green' : 'red');
     const eEl = document.getElementById('rv-m-expectancy');
     eEl.textContent = m.trades_closed ? fmtR(m.expectancy_r) : '—';
-    eEl.className = 'kpi-val ' + (m.expectancy_r >= 0 ? 'green' : 'red');
+    eEl.className = 'kpi-val ' + (m.expectancy_r !== null && m.expectancy_r >= 0 ? 'green' : 'red');
     const pEl = document.getElementById('rv-m-pnl');
     pEl.textContent = m.trades_closed ? fmt(m.net_pnl) : '—';
     pEl.className = 'kpi-val ' + pnlCls(m.net_pnl);

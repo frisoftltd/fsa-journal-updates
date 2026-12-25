@@ -283,7 +283,7 @@ class StrategyBuilderController {
         // actually match one today, but excluding source='backtest' explicitly means
         // that stays true even if a future release starts recording a strategy on
         // backtest trades, rather than depending on strategy_id staying NULL forever.
-        $tradeStmt = $this->db->prepare("SELECT id, result, r_multiple, net_pnl, fsa_rules FROM trades WHERE user_id=? AND strategy_id=? AND source != 'backtest' AND result IN ('Win','Loss','Break Even')");
+        $tradeStmt = $this->db->prepare("SELECT id, result, r_multiple, r_multiple_source, stop_loss, net_pnl, fsa_rules FROM trades WHERE user_id=? AND strategy_id=? AND source != 'backtest' AND result IN ('Win','Loss','Break Even')");
         $varStmt = $this->db->prepare("SELECT id, label, input_type, options FROM strategy_variables WHERE strategy_id=? ORDER BY sort_order ASC, id ASC");
 
         $ranked = [];
@@ -306,19 +306,16 @@ class StrategyBuilderController {
 
             $wins = 0; $losses = 0; $breakEvens = 0;
             $grossWinPnl = 0.0; $grossLossPnl = 0.0;
-            $winRSum = 0.0; $lossRSum = 0.0; $rSum = 0.0;
             $tradeResultMap = [];
 
             foreach ($trades as $t) {
-                $rm = (float)($t['r_multiple'] ?? 0);
                 $pnl = (float)($t['net_pnl'] ?? 0);
-                $rSum += $rm;
                 $tradeResultMap[$t['id']] = $t['result'];
                 if ($t['result'] === 'Win') {
-                    $wins++; $winRSum += $rm;
+                    $wins++;
                     if ($pnl > 0) $grossWinPnl += $pnl;
                 } elseif ($t['result'] === 'Loss') {
-                    $losses++; $lossRSum += abs($rm);
+                    $losses++;
                     if ($pnl < 0) $grossLossPnl += abs($pnl);
                 } else {
                     $breakEvens++;
@@ -327,11 +324,13 @@ class StrategyBuilderController {
 
             $winRate  = $count > 0 ? $wins / $count : 0;
             $lossRate = $count > 0 ? $losses / $count : 0;
-            $avgR     = $count > 0 ? $rSum / $count : 0;
-            $avgWinR  = $wins > 0 ? $winRSum / $wins : 0;
-            $avgLossR = $losses > 0 ? $lossRSum / $losses : 0;
+            // R figures leave out trades with no R (helpers.php::avgR); expectancy needs an R on both sides.
+            [$avgR, $rN] = avgR($trades);
+            [$avgWinR] = avgR(array_filter($trades, fn($t) => $t['result'] === 'Win'));
+            [$avgLossR] = avgR(array_filter($trades, fn($t) => $t['result'] === 'Loss'), true);
             $profitFactor = $grossLossPnl > 0 ? round($grossWinPnl / $grossLossPnl, 2) : null;
-            $expectancy = round(($winRate * $avgWinR) - ($lossRate * $avgLossR), 3);
+            $expectancy = (($wins && $avgWinR === null) || ($losses && $avgLossR === null)) ? null
+                : round(($winRate * ($avgWinR ?? 0)) - ($lossRate * ($avgLossR ?? 0)), 3);
 
             [$variableAttribution, $biggestDriver] = $this->attributeVariables($st['id'], $trades, $tradeResultMap, $varStmt);
             $legacyAdherence = $this->legacyFsaAdherence($trades);
@@ -344,7 +343,8 @@ class StrategyBuilderController {
                 'losses'           => $losses,
                 'break_evens'      => $breakEvens,
                 'win_rate'         => round($winRate * 100, 1),
-                'avg_r'            => round($avgR, 2),
+                'avg_r'            => $avgR,
+                'r_n'              => $rN,
                 'profit_factor'    => $profitFactor,
                 'expectancy_r'     => $expectancy,
                 'variable_attribution' => $variableAttribution,
@@ -353,7 +353,7 @@ class StrategyBuilderController {
             ];
         }
 
-        usort($ranked, fn($a, $b) => $b['expectancy_r'] <=> $a['expectancy_r']);
+        usort($ranked, fn($a, $b) => [$a['expectancy_r'] === null, $b['expectancy_r'] ?? 0] <=> [$b['expectancy_r'] === null, $a['expectancy_r'] ?? 0]);
 
         jsonResponse(['ranked' => $ranked, 'gathering' => $gathering, 'min_ranked_trades' => self::MIN_RANKED_TRADES, 'min_split_trades' => self::MIN_SPLIT_TRADES]);
     }

@@ -257,7 +257,7 @@ class TradeController {
                 // every insert.
                 $ph = implode(',', array_fill(0, count($cols) + 2, '?'));
                 $allcols = implode(',', $cols) . ",screenshot,screenshots";
-                $this->db->prepare("INSERT INTO trades (user_id,challenge_id,$allcols) VALUES (?,?,{$ph})")->execute($vals);
+                $this->db->prepare("INSERT INTO trades (user_id,challenge_id,$allcols,r_multiple) VALUES (?,?,{$ph},NULL)")->execute($vals);
                 $this->newShotFiles = [];
                 $finalTradeId = $this->db->lastInsertId();
             }

@@ -292,8 +292,8 @@ class BitfundedImportController {
                             (user_id, challenge_id, trade_date, session, time_in, time_out, pair, direction,
                              entry_price, stop_loss, take_profit, exit_price, lot_size, fees, funding, pnl, net_pnl,
                              result, exit_reason, confidence, exec_score, fib_level, fsa_rules, notes,
-                             strategy_id, emotion_tag, setup_grade, note_saw, note_why, note_unsure, source)
-                         VALUES (?,?,?,NULL,?,?,?,?, ?,NULL,NULL,?,?,?,?,?,?, ?,?,NULL,NULL,NULL,NULL,NULL, NULL,NULL,NULL,NULL,NULL,NULL, 'import')"
+                             strategy_id, emotion_tag, setup_grade, note_saw, note_why, note_unsure, source, r_multiple)
+                         VALUES (?,?,?,NULL,?,?,?,?, ?,NULL,NULL,?,?,?,?,?,?, ?,?,NULL,NULL,NULL,NULL,NULL, NULL,NULL,NULL,NULL,NULL,NULL, 'import', NULL)"
                     )->execute([
                         $this->uid, $challenge['id'], substr($p['time_in'], 0, 10), $p['time_in'], $p['time_out'],
                         $p['pair'], $p['direction'],

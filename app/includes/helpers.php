@@ -526,6 +526,17 @@ function balanceAtDayStart(PDO $db, int $challengeId, string $tradeDate, ?int $e
  * (CalculatorController::customRiskPreview(), no challenge_id at all) share one
  * implementation instead of two copies of the same loop.
  */
+// A trade has an R only if one is stored and rests on a stop, or an importer recorded/estimated it. Same rule in SQL and PHP.
+const TRADE_HAS_R_SQL = "r_multiple IS NOT NULL AND (stop_loss IS NOT NULL OR r_multiple_source IS NOT NULL)";
+function tradeHasR(array $t): bool {
+    return ($t['r_multiple'] ?? null) !== null && (($t['stop_loss'] ?? null) !== null || ($t['r_multiple_source'] ?? null) !== null);
+}
+/** [average R or null, number of trades it uses]. Trades with no R are left out, never counted as 0. */
+function avgR(array $trades, bool $abs = false): array {
+    $r = array_map(fn($t) => $abs ? abs((float) $t['r_multiple']) : (float) $t['r_multiple'], array_values(array_filter($trades, 'tradeHasR')));
+    return [$r ? round(array_sum($r) / count($r), 2) : null, count($r)];
+}
+
 function tierRiskPctForBalance(array $tiers, float $balance): ?float {
     usort($tiers, fn($a, $b) => (float)$a['lower_balance'] <=> (float)$b['lower_balance']);
     foreach ($tiers as $tier) {

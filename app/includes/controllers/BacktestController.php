@@ -1213,8 +1213,8 @@ class BacktestController {
                 (user_id, challenge_id, trade_date, time_in, pair, direction, entry_price, stop_loss, take_profit,
                  lot_size, fees, result, source, backtest_session_id, risk_amount, leverage, planned_margin,
                  planned_risk_pct, actual_risk_pct, balance_at_day_start, risk_deviation_pct, gates_passed,
-                 gate1_auto_state, gate1_agree, gate1_atr_mult)
-             VALUES (?,NULL,?,?,?,?,?,?,?,?,?,'Open','backtest',?,?,?,?,?,?,?,?,?,?,?,?)"
+                 gate1_auto_state, gate1_agree, gate1_atr_mult, r_multiple)
+             VALUES (?,NULL,?,?,?,?,?,?,?,?,?,'Open','backtest',?,?,?,?,?,?,?,?,?,?,?,?,NULL)"
         )->execute([
             $this->uid, $tradeDate, $timeIn, $session['symbol'], $direction, $entryPrice, $stopLoss, $takeProfit,
             $lotSize, $entryFee, $session['id'], $riskAmount, $leverage, $marginUsed,

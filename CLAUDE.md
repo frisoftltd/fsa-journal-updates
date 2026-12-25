@@ -4,7 +4,7 @@
 **Product:** FundedControl (formerly FSA Trading Journal)
 **Developer:** Acrob — Solo developer, crypto trader, Kigali, Rwanda
 **Experience:** 10 years PHP
-**Last Updated:** 2026-12-22 (v3.44.0 — Report Card History explains drafts)
+**Last Updated:** 2026-12-25 (v3.45.0 — Statistics fixes, missing R stored as NULL)
 
 > **Per-release history lives in `docs/CHANGELOG-archive.md`**, not here. Every dated
 > "what changed and why" writeup (v3.9.x through v3.22.10, plus some retired reference
@@ -31,7 +31,7 @@ enforcement, and performance analytics designed around prop firm rules.
 | Updater | https://www.fundedcontrol.com/updater.php |
 | GitHub Repo | https://github.com/frisoftltd/fsa-journal-updates (the old `acrobcrypto250` name is stale in `updater.php` and the git remote URL, but GitHub redirects it, so it still works) |
 | DB Name | `fundedcontrol` — MySQL 8.4 on the Hetzner VPS in §1A below |
-| Current Version | v3.44.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
+| Current Version | v3.45.0 (repo/tag version — not confirmed to match `updater.php`'s own `local_version` on live; see "Deploy & Release Workflow" below for why that gap can happen) |
 
 ### Tech Stack
 
@@ -1078,6 +1078,15 @@ boundaries. **Could not test the real SMTP send or anything against a real MySQL
 live check (a reset email to a real inbox, then the full flow) is the real verification this
 needs. `php -l` clean on every changed/new file.
 
+### Statistics fixes and missing R (v3.45.0)
+
+- **Funding:** `get_stats` returns `funding_in_net` (`SUM(pnl - fees - net_pnl)`: Hyro and Bitfunded margin-era funding live inside `net_pnl`), `funding_total` (that plus `challenges.funding_adjustment`, positive = cost), `net_before_funding` (gross - fees) and `net_pnl_after_funding`. The account-level total is undated, so it is left out under a month or strategy filter (`funding_account_excluded`). `net_pnl` itself is unchanged (Dashboard KPI).
+- **R:** one rule, `helpers.php::TRADE_HAS_R_SQL` / `tradeHasR()` / `avgR()`: an R counts only if stored and the trade has a stop or an importer set `r_multiple_source`. Stats, Review Engine and Strategy Lab averages leave the rest out and return their count (`r_count`, `r_n`, ...). Every trades INSERT writes `r_multiple` NULL explicitly; migration `2026_12_25_0001` sets the column default to NULL (type kept, no rows updated). The 0.00 values on no-stop trades in challenges 8 and 9 are still on live, pending an approved cleanup.
+- **Ladder (Statistics page):** computed live (`includes/stats_math.php::statsLadderSizing()`) from entry, stop and size against the current active ladder, balance = starting + closed `net_pnl` before the trade date (undated funding left out). One threshold, `STATS_LADDER_BREACH_PCT` = 15: within ±15% adherent, more than +15% a breach. The stored `planned_risk_pct`/`risk_deviation_pct` are not read here; the Review Engine still reads them with ±20%.
+- **Month filter:** by close date (`COALESCE(DATE(time_out), trade_date)`), applied to everything incl. streak, by-hour and calendar. The curve is closed trades in close order, seeded with earlier trades so drawdown is from real equity. `month_end_drawdown_pct` (account-level, static or trailing per challenge) is separate from `current_drawdown_pct` ("now", never filtered).
+- **Avg win/loss and profit factor** go by net P&L sign; `profit_factor` is null with no loss (`profit_factor_infinite` when there was profit).
+- **Tests:** `php app/tests/stats_math_test.php` (42, pure), `php app/tests/stats_controller_test.php` (38, real HTTP, throwaway MariaDB), `php app/tests/r_multiple_migration_test.php` (14, the real migration). Before/after per challenge: `php tools/stats-compare/compare.php <dump.sql> <user_id> [ref]` loads a dump into a throwaway MariaDB and compares the controller at `ref` (default HEAD) with the working tree; it never contacts live.
+
 ### Report Card History explains drafts (v3.44.0)
 
 - **Status label:** `get_report_card_history` rows carry `status_label` (`final` | `draft` | `empty`), `missing_hint` and `missing`, from `includes/report_card_grade.php::rcHistoryStatus()`. A complete card is `final` with no hint. A draft's hint is built from `rcMissingForFinalize()`, the same rule Finalize uses: "no goal", "N blocks ungraded", both, or "ready to finalize". `missing` is the exact Finalize list.
@@ -1822,7 +1831,7 @@ fsa-journal-updates/          ← Repo root
 Project: FundedControl — PHP 8.1 + MySQL 8.4 + Vanilla JS
 Live URL: https://www.fundedcontrol.com/
 Repo: https://github.com/frisoftltd/fsa-journal-updates
-Current Version: v3.44.0
+Current Version: v3.45.0
 Server: Hetzner CX23 VPS (Helsinki), CloudPanel, nginx + PHP-FPM — see §1A
 DB: fundedcontrol on 127.0.0.1:3306
 CLAUDE.md is in the repo root — read it for full context; docs/CHANGELOG-archive.md

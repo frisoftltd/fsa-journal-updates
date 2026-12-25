@@ -18,7 +18,9 @@ function fmt(n,prefix='$'){
     const v=parseFloat(n); return (v>=0?prefix:'-'+prefix)+Math.abs(v).toFixed(2);
 }
 function fmtPct(n){return parseFloat(n).toFixed(1)+'%';}
-function fmtR(n){return parseFloat(n).toFixed(2)+'R';}
+// Profit factor from get_stats: null means no losing trade (∞ if there was profit, else —).
+function fmtPF(s){return s.profit_factor===null||s.profit_factor===undefined?(s.profit_factor_infinite?'∞':'—'):parseFloat(s.profit_factor).toFixed(2);}
+function fmtR(n){if(n===null||n===undefined||n===''||isNaN(parseFloat(n)))return '—';return parseFloat(n).toFixed(2)+'R';}
 // Named fmtTradePrice (not fmtPrice) to avoid colliding with chart.js's own global
 // fmtPrice() -- same plain-global-scope hazard scan-duplicate-names.mjs checks for.
 // A fixed .toFixed(2)/.toFixed(4) renders a micro-cap coin's price (e.g. PEPEUSDT
@@ -77,6 +79,7 @@ function renderScopeCaption(elId, s){
         else if(strat.mode === 'only') parts.push(`Performance figures: "${strat.strategy_name||'—'}" only`);
         else if(strat.mode === 'exclude') parts.push(`Performance figures: all except "${strat.strategy_name||'—'}"`);
     }
+    if(s.month_scope) parts.push('Month filter by close date');
     el.textContent = parts.join(' · ');
 }
 function pnlCls(n){return parseFloat(n)>=0?'pnl-pos':'pnl-neg';}

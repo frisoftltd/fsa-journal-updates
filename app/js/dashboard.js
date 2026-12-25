@@ -42,8 +42,8 @@ async function loadDashboard() {
     set('kpi-winrate',fmtPct(s.win_rate),s.win_rate>=50?'green':'red');
     set('kpi-pnl',fmt(s.net_pnl),parseFloat(s.net_pnl)>=0?'green':'red');
     set('kpi-fees',fmt(s.total_fees),'red');
-    set('kpi-r',fmtR(s.avg_r),parseFloat(s.avg_r)>=0?'green':'red');
-    set('kpi-pf',parseFloat(s.profit_factor).toFixed(2),'orange');
+    set('kpi-r',fmtR(s.avg_r),s.avg_r!==null&&parseFloat(s.avg_r)>=0?'green':'red');
+    set('kpi-pf',fmtPF(s),'orange');
 
     // u.account_balance is already the fully-derived current balance (starting_balance +
     // realised net P&L - funding_adjustment, computed server-side in

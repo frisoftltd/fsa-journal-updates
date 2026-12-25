@@ -22,9 +22,9 @@ function renderLeaderboard(){
                 <td style="font-family:var(--font-head);font-size:12px">${i===0?'🥇 ':''}${r.name}</td>
                 <td>${r.trade_count}</td>
                 <td style="color:var(--green)">${r.win_rate}%</td>
-                <td style="font-family:var(--font-mono);color:${r.avg_r>=0?'var(--green)':'var(--red)'}">${r.avg_r}R</td>
+                <td style="font-family:var(--font-mono);color:${r.avg_r!==null&&r.avg_r>=0?'var(--green)':'var(--red)'}" title="${r.r_n??0} of ${r.trade_count} trades have an R">${fmtR(r.avg_r)} <span style="color:var(--text3);font-size:10px">(${r.r_n??0})</span></td>
                 <td style="font-family:var(--font-mono)">${r.profit_factor===null?(r.wins>0?'∞':'—'):r.profit_factor}</td>
-                <td style="font-family:var(--font-mono);font-weight:600;color:${r.expectancy_r>=0?'var(--green)':'var(--red)'}">${r.expectancy_r}R</td>
+                <td style="font-family:var(--font-mono);font-weight:600;color:${r.expectancy_r!==null&&r.expectancy_r>=0?'var(--green)':'var(--red)'}">${r.expectancy_r===null?'—':r.expectancy_r+'R'}</td>
                 <td><button class="btn btn-ghost btn-sm" onclick="toggleLeaderboardDetail(${r.strategy_id})">Details</button></td>
             </tr>
             <tr id="lb-detail-${r.strategy_id}" style="display:none"><td colspan="7">${renderLeaderboardDetail(r)}</td></tr>

@@ -43,7 +43,7 @@ async function importExcel(){
                 if(!pair || !dateRaw) continue;
                 const trade_date = parseDate(dateRaw);
                 if(!trade_date) continue;
-                trades.push({ trade_date, session:String(get(row,'Session')||'London'), pair, direction:String(get(row,'Direction')||'Long'), entry_price:get(row,'Entry')||'', stop_loss:get(row,'Stop Loss')||'', take_profit:get(row,'Take Profit')||'', exit_price:get(row,'Exit Price')||'', lot_size:get(row,'Lot Size')||'', pnl:get(row,'P&L $')||0, fees:get(row,'Fees $')||0, r_multiple:get(row,'R Multiple')||0, result:String(get(row,'Result')||''), confidence:String(get(row,'Confidence')||''), exec_score:get(row,'Exec Score')||'', fib_level:String(get(row,'Fib Level')||''), fsa_rules:String(get(row,'FSA Rules')||''), notes:String(get(row,'Notes')||'') });
+                trades.push({ trade_date, session:String(get(row,'Session')||'London'), pair, direction:String(get(row,'Direction')||'Long'), entry_price:get(row,'Entry')||'', stop_loss:get(row,'Stop Loss')||'', take_profit:get(row,'Take Profit')||'', exit_price:get(row,'Exit Price')||'', lot_size:get(row,'Lot Size')||'', pnl:get(row,'P&L $')||0, fees:get(row,'Fees $')||0, r_multiple:(v=>v===undefined||v===null||String(v).trim()===''?'':v)(get(row,'R Multiple')), result:String(get(row,'Result')||''), confidence:String(get(row,'Confidence')||''), exec_score:get(row,'Exec Score')||'', fib_level:String(get(row,'Fib Level')||''), fsa_rules:String(get(row,'FSA Rules')||''), notes:String(get(row,'Notes')||'') });
             }
             if(!trades.length){toast('No valid trades found','error');return;}
             const r = await api('import_trades','POST',{trades});

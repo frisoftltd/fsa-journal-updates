@@ -26,14 +26,16 @@
       <div class="stat-row"><span class="stat-label">Win Rate</span><span class="stat-val" id="s-wr">—</span></div>
       <div class="stat-row"><span class="stat-label">Profit Factor</span><span class="stat-val" id="s-pf">—</span></div>
       <div class="stat-row"><span class="stat-label">Avg R Multiple</span><span class="stat-val" id="s-avgr">—</span></div>
+      <div id="s-avgr-n" style="font-size:10px;color:var(--text3);margin-top:4px"></div>
     </div>
     <div class="card">
       <div class="card-title">P&amp;L &amp; Fees</div>
       <div class="stat-row"><span class="stat-label">Gross P&amp;L</span><span class="stat-val" id="s-gross">—</span></div>
       <div class="stat-row"><span class="stat-label">Total Fees Paid</span><span class="stat-val red" id="s-fees">—</span></div>
-      <div class="stat-row"><span class="stat-label">Net P&amp;L</span><span class="stat-val" id="s-netpnl">—</span></div>
-      <div class="stat-row"><span class="stat-label">Funding</span><span class="stat-val red" id="s-funding">—</span></div>
+      <div class="stat-row"><span class="stat-label">Net Before Funding</span><span class="stat-val" id="s-netpnl">—</span></div>
+      <div class="stat-row"><span class="stat-label">Funding</span><span class="stat-val" id="s-funding">—</span></div>
       <div class="stat-row"><span class="stat-label">Net After Funding</span><span class="stat-val" id="s-net-after-funding">—</span></div>
+      <div id="s-funding-note" style="font-size:10px;color:var(--text3)"></div>
       <div class="stat-row"><span class="stat-label">Avg Win</span><span class="stat-val green" id="s-avgwin">—</span></div>
       <div class="stat-row"><span class="stat-label">Avg Loss</span><span class="stat-val red" id="s-avgloss">—</span></div>
       <div class="stat-row"><span class="stat-label">Fees % of Gross</span><span class="stat-val" id="s-fee-pct">—</span></div>
@@ -48,6 +50,7 @@
            you on right now" — that's Current Drawdown's job, and its own type (static from
            starting balance, or trailing from the equity peak) is shown alongside it. -->
       <div class="stat-row"><span class="stat-label">Max Drawdown <span style="color:var(--text3);font-weight:400">(historical worst)</span></span><span class="stat-val red" id="s-maxdd">—</span></div>
+      <div class="stat-row" id="s-monthend-row" style="display:none"><span class="stat-label" id="s-monthend-label">Drawdown at end of month</span><span class="stat-val" id="s-monthend">—</span></div>
       <div class="stat-row"><span class="stat-label">Current Drawdown <span style="color:var(--text3);font-weight:400" id="s-curdd-type"></span></span><span class="stat-val" id="s-curdd">—</span></div>
       <div class="stat-row"><span class="stat-label">Current Streak</span><span class="stat-val" id="s-streak-cur">—</span></div>
       <div class="stat-row"><span class="stat-label">Longest Win Streak</span><span class="stat-val green" id="s-streak-maxwin">—</span></div>
@@ -111,15 +114,18 @@
            closed -- a sizing decision is real the moment a trade opens, not just once
            it resolves. -->
       <div class="card-title">Size Integrity — Ladder Adherence</div>
-      <div class="stat-row"><span class="stat-label">Ladder Adherence</span><span class="stat-val" id="si-adherence">—</span></div>
+      <div class="stat-row"><span class="stat-label">Ladder Adherence <span style="color:var(--text3);font-weight:400">(against current ladder)</span></span><span class="stat-val" id="si-adherence">—</span></div>
       <div class="stat-row"><span class="stat-label">Tier Breaches</span><span class="stat-val red" id="si-breaches">—</span></div>
       <div class="stat-row"><span class="stat-label">Worst Deviation</span><span class="stat-val" id="si-worst-dev">—</span></div>
       <div class="stat-row"><span class="stat-label">Sized Trades</span><span class="stat-val" id="si-sized-n">—</span></div>
+      <div class="stat-row"><span class="stat-label">Sized, No Ladder Tier</span><span class="stat-val" id="si-no-tier-n">—</span></div>
+      <div class="stat-row"><span class="stat-label">Closed, No Stop Loss</span><span class="stat-val" id="si-no-sl-n">—</span></div>
+      <div id="si-ladder-note" style="font-size:10px;color:var(--text3);margin-top:6px"></div>
     </div>
   </div>
   <div class="card" style="margin-top:14px">
     <div class="card-title">Size Integrity — Deviation by Month</div>
-    <table><thead><tr><th>Month</th><th>Trades</th><th>Avg Deviation</th></tr></thead>
+    <table><thead><tr><th>Month</th><th>Trades</th><th>Avg Deviation</th><th>Avg |Deviation|</th></tr></thead>
     <tbody id="si-month-tbody"></tbody></table>
     <div id="si-month-footnote" style="font-size:10px;color:var(--text3);margin-top:6px">Positive = sized larger than the ladder tier prescribed; negative = smaller.</div>
   </div>

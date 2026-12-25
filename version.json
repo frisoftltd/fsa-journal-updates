@@ -1,17 +1,92 @@
 {
-    "current_version": "3.44.0",
-    "release_date": "2026-12-22",
+    "current_version": "3.45.0",
+    "release_date": "2026-12-25",
     "changelog": [
-        "Report Card History now explains every draft. A draft row shows what is missing, using the same rules as Finalize: \"no goal\", \"3 blocks ungraded\", both together, or \"ready to finalize\". Hovering the hint lists the exact items.",
-        "\"ready to finalize\" is a link: it opens that card scrolled to the Finalize button and focuses it. It finalizes nothing by itself, so you still check the grade and press Finalize on the card.",
-        "A day with no trades and nothing filled in (default blocks only) shows \"empty\" instead of \"draft\". Its stored status is not changed. Finalized cards show \"final\" with no hint, and the manual or computed grade label is as before.",
-        "History reads everything it needs in a fixed number of queries, however many days it shows."
+        "Statistics: Funding now includes the funding already inside net P&L (Hyro, Bitfunded margin era) plus the account-level total, with its real sign. Gross - Fees = Net Before Funding, minus Funding = Net After Funding. The undated account-level total is left out under a month or strategy filter, with a note.",
+        "R: a trade with no stop loss and no recorded or estimated R has no R. Averages and totals leave those trades out and show how many trades they use (Statistics, Dashboard, Review page, Strategy Lab leaderboard). NULL shows as a dash everywhere, never NaNR or nullR.",
+        "New trades no longer get R = 0.00: the trade form, the Bitfunded and Hyro importers and the backtest fill now write NULL, and the Excel import saves blank cells (R, stop, prices) as NULL.",
+        "Ladder adherence is computed live from entry, stop and size against the current ladder, labelled 'against current ladder'. Within ±15% of the tier is adherent, more than 15% above is a breach. Trades with no tier are no longer counted as misses. The page shows sized trades with no tier and closed trades with no stop, and the monthly table adds the average absolute deviation.",
+        "Month filter goes by close date and now also applies to streaks, the by-hour table and the calendar. Max drawdown under a month filter is measured from real equity, a new 'Drawdown at end of month' line is shown, and Current Drawdown is labelled 'now'.",
+        "Avg win, avg loss and profit factor go by the sign of net P&L. Profit factor shows ∞ with no losses (— with nothing). Fees % of gross shows — when gross is not positive. The equity curve uses closed trades in close order."
     ],
-    "release_notes": "No migration in this release and no database change. Update Now is all that is needed. Nothing stored is rewritten: History only reads, the empty label is display only, and finalize rules, the grade formula, snapshots and the streak are unchanged. Tested against MySQL 8.4.3 and MariaDB 12.3 locally; not run against the live database or in a real browser session.",
+    "release_notes": "Includes one migration: 2026_12_25_0001_trades_r_multiple_default_null.sql changes trades.r_multiple's default from 0.00 to NULL (type kept, guarded, safe to re-run). It updates no rows; existing 0.00 values stay until a separate, approved cleanup. After Update Now: back up the database, then run migrate.php?mode=run. The code writes NULL explicitly, so it is correct before the migration runs too. Before/after figures for every challenge and month were compared against a dump of the live database (tools/stats-compare/compare.php) and approved. Tested on MariaDB 12.3 locally; not run on MySQL 8.4 or in a real browser.",
     "files": [
-        {"path": "includes/controllers/ReportCardController.php", "critical": false},
-        {"path": "includes/report_card_grade.php", "critical": false},
-        {"path": "js/report-card.js", "critical": false}
+        {
+            "path": "includes/controllers/BacktestController.php",
+            "critical": false
+        },
+        {
+            "path": "includes/controllers/BitfundedImportController.php",
+            "critical": false
+        },
+        {
+            "path": "includes/controllers/HyroImportController.php",
+            "critical": false
+        },
+        {
+            "path": "includes/controllers/ImportController.php",
+            "critical": false
+        },
+        {
+            "path": "includes/controllers/ReviewEngineController.php",
+            "critical": false
+        },
+        {
+            "path": "includes/controllers/StatsController.php",
+            "critical": false
+        },
+        {
+            "path": "includes/controllers/StrategyBuilderController.php",
+            "critical": false
+        },
+        {
+            "path": "includes/controllers/TradeController.php",
+            "critical": false
+        },
+        {
+            "path": "includes/helpers.php",
+            "critical": false
+        },
+        {
+            "path": "includes/stats_math.php",
+            "critical": false
+        },
+        {
+            "path": "js/app.js",
+            "critical": false
+        },
+        {
+            "path": "js/dashboard.js",
+            "critical": false
+        },
+        {
+            "path": "js/import.js",
+            "critical": false
+        },
+        {
+            "path": "js/leaderboard.js",
+            "critical": false
+        },
+        {
+            "path": "js/review.js",
+            "critical": false
+        },
+        {
+            "path": "js/stats.js",
+            "critical": false
+        },
+        {
+            "path": "js/trades.js",
+            "critical": false
+        },
+        {
+            "path": "migrations/2026_12_25_0001_trades_r_multiple_default_null.sql",
+            "critical": false
+        },
+        {
+            "path": "pages/stats.php",
+            "critical": false
+        }
     ],
     "db_migrations": []
 }

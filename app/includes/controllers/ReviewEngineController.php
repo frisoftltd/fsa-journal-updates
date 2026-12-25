@@ -276,24 +276,23 @@ class ReviewEngineController {
         $wins = count(array_filter($closed, fn($t) => $t['result'] === 'Win'));
         $losses = count(array_filter($closed, fn($t) => $t['result'] === 'Loss'));
         $bes = $n - $wins - $losses;
-        $rSum = 0.0; $winRSum = 0.0; $lossRSum = 0.0; $pnlSum = 0.0;
-        foreach ($closed as $t) {
-            $r = (float)($t['r_multiple'] ?? 0);
-            $rSum += $r;
-            $pnlSum += (float)($t['net_pnl'] ?? 0);
-            if ($t['result'] === 'Win') $winRSum += $r;
-            if ($t['result'] === 'Loss') $lossRSum += abs($r);
-        }
+        $pnlSum = array_sum(array_map(fn($t) => (float)($t['net_pnl'] ?? 0), $closed));
+        // R averages leave out trades with no R (helpers.php::avgR) and report how many trades they use.
+        [$avgR, $rN] = avgR($closed);
+        [$avgWinR, $winRN] = avgR(array_filter($closed, fn($t) => $t['result'] === 'Win'));
+        [$avgLossR, $lossRN] = avgR(array_filter($closed, fn($t) => $t['result'] === 'Loss'), true);
         return [
             'trades_total' => count($allTrades),
             'trades_closed' => $n,
             'wins' => $wins, 'losses' => $losses, 'break_evens' => $bes,
             'win_rate' => $n > 0 ? round($wins / $n * 100, 1) : 0,
-            'avg_r' => $n > 0 ? round($rSum / $n, 2) : 0,
-            'expectancy_r' => $n > 0 ? round($rSum / $n, 2) : 0,
+            'avg_r' => $avgR,
+            'expectancy_r' => $avgR,
+            'r_n' => $rN,
             'net_pnl' => round($pnlSum, 2),
-            'avg_win_r' => $wins > 0 ? round($winRSum / $wins, 2) : 0,
-            'avg_loss_r' => $losses > 0 ? round($lossRSum / $losses, 2) : 0,
+            'avg_win_r' => $avgWinR,
+            'avg_loss_r' => $avgLossR,
+            'win_r_n' => $winRN, 'loss_r_n' => $lossRN,
             'r_estimated_pct' => $this->rEstimatedPct($closed),
         ];
     }
@@ -315,7 +314,7 @@ class ReviewEngineController {
      */
     private function computeSizeIntegrityMetrics($closed, $allTrades, $challenge) {
         $NA = 'UNAVAILABLE';
-        $resolved = array_values(array_filter($closed, fn($t) => in_array($t['exit_reason'] ?? null, ['Take Profit', 'Stop Loss'], true)));
+        $resolved = array_values(array_filter($closed, fn($t) => in_array($t['exit_reason'] ?? null, ['Take Profit', 'Stop Loss'], true) && tradeHasR($t)));
         $winners = array_values(array_filter($resolved, fn($t) => $t['result'] === 'Win'));
         $losers  = array_values(array_filter($resolved, fn($t) => $t['result'] === 'Loss'));
 
@@ -516,10 +515,10 @@ class ReviewEngineController {
         $unknownPct = $totalN > 0 ? round(count($unknownExitAll) / $totalN * 100, 1) : 0.0;
 
         $validN = count($targetHitValid);
-        $avgValidR = $validN > 0 ? round(array_sum(array_map(fn($t) => (float)($t['r_multiple'] ?? 0), $targetHitValid)) / $validN, 2) : null;
+        [$avgValidR, $validRN] = avgR($targetHitValid);
 
         // ── Edge (recorded vs. estimated R) ───────────────────
-        $recorded  = array_values(array_filter($closed, fn($t) => ($t['r_multiple_source'] ?? null) !== 'estimated'));
+        $recorded  = array_values(array_filter($closed, fn($t) => ($t['r_multiple_source'] ?? null) !== 'estimated' && tradeHasR($t)));
         $estimated = array_values(array_filter($closed, fn($t) => ($t['r_multiple_source'] ?? null) === 'estimated'));
         $recordedN = count($recorded); $estimatedN = count($estimated);
         $expectancyRecordedR = $recordedN > 0 ? round(array_sum(array_map(fn($t) => (float)($t['r_multiple'] ?? 0), $recorded)) / $recordedN, 2) : null;
@@ -573,7 +572,7 @@ class ReviewEngineController {
             'stopped_short_n' => $stoppedShortN, 'avg_stopped_short_target_r' => $avgStoppedShortTargetR ?? $NA,
             'target_hit_sub_gate_n' => count($targetHitSubGate),
             'unknown_n' => $unknownN, 'unknown_pnl' => $unknownPnl, 'unknown_per_trade' => $unknownPerTrade ?? $NA,
-            'unknown_pct' => $unknownPct, 'valid_n' => $validN, 'avg_valid_r' => $avgValidR ?? $NA,
+            'unknown_pct' => $unknownPct, 'valid_n' => $validN, 'valid_r_n' => $validRN, 'avg_valid_r' => $avgValidR ?? $NA,
             // Edge
             'recorded_n' => $recordedN, 'estimated_n' => $estimatedN,
             'expectancy_recorded_R' => $expectancyRecordedR ?? $NA, 'pnl_per_trade' => $pnlPerTrade ?? $NA,
@@ -619,15 +618,16 @@ class ReviewEngineController {
         foreach ($trades as $t) {
             $k = $keyFn($t);
             if ($k === null || $k === '') continue;
-            if (!isset($groups[$k])) $groups[$k] = ['n' => 0, 'wins' => 0, 'rsum' => 0.0, 'pnl' => 0.0];
+            if (!isset($groups[$k])) $groups[$k] = ['n' => 0, 'wins' => 0, 'pnl' => 0.0, 'trades' => []];
             $groups[$k]['n']++;
             if ($t['result'] === 'Win') $groups[$k]['wins']++;
-            $groups[$k]['rsum'] += (float)($t['r_multiple'] ?? 0);
             $groups[$k]['pnl'] += (float)($t['net_pnl'] ?? 0);
+            $groups[$k]['trades'][] = $t;
         }
         foreach ($groups as &$g) {
             $g['win_rate'] = $g['n'] > 0 ? round($g['wins'] / $g['n'] * 100, 1) : 0;
-            $g['avg_r'] = $g['n'] > 0 ? round($g['rsum'] / $g['n'], 2) : 0;
+            [$g['avg_r'], $g['r_n']] = avgR($g['trades']);
+            unset($g['trades']);
             $g['pnl'] = round($g['pnl'], 2);
         }
         return $groups;
@@ -1091,16 +1091,16 @@ class ReviewEngineController {
         if ($n < self::MIN_SANITY) return [];
         $wins = count(array_filter($closed, fn($t) => $t['result'] === 'Win'));
         $winRate = round($wins / $n * 100, 1);
-        $avgWinR = $wins > 0 ? array_sum(array_map(fn($t) => (float)($t['r_multiple'] ?? 0), array_filter($closed, fn($t) => $t['result'] === 'Win'))) / $wins : 0;
-        $losses = $n - $wins - count(array_filter($closed, fn($t) => $t['result'] === 'Break Even'));
-        $avgLossR = $losses > 0 ? array_sum(array_map(fn($t) => abs((float)($t['r_multiple'] ?? 0)), array_filter($closed, fn($t) => $t['result'] === 'Loss'))) / $losses : 0;
-        $avgR = array_sum(array_map(fn($t) => (float)($t['r_multiple'] ?? 0), $closed)) / $n;
+        [$avgWinR] = avgR(array_filter($closed, fn($t) => $t['result'] === 'Win'));
+        [$avgLossR] = avgR(array_filter($closed, fn($t) => $t['result'] === 'Loss'), true);
+        [$avgR, $rN] = avgR($closed);
+        if ($rN < self::MIN_SANITY || $avgWinR === null || $avgLossR === null) return [];
         if ($winRate >= 50 && $avgR < 0) {
             return [$this->insight('alert', 'consistency',
                 'You win often but your losers are too big.',
                 'Win rate ' . $winRate . '% but avg loss ' . round($avgLossR, 2) . 'R vs avg win ' . round($avgWinR, 2) . 'R — net expectancy is negative.' . $this->rCaveat($closed),
                 'Cut losers faster or widen targets — your risk:reward is inverted relative to your win rate.',
-                $n, self::MIN_SANITY)];
+                $rN, self::MIN_SANITY)];
         }
         return [];
     }
@@ -1157,8 +1157,9 @@ class ReviewEngineController {
         $curN = count($closed); $prevN = count($prevClosed);
         if ($curN === 0 || $prevN === 0) return [];
 
-        $curR = array_sum(array_map(fn($t) => (float)($t['r_multiple'] ?? 0), $closed)) / $curN;
-        $prevR = array_sum(array_map(fn($t) => (float)($t['r_multiple'] ?? 0), $prevClosed)) / $prevN;
+        [$curR, $curRN] = avgR($closed);
+        [$prevR, $prevRN] = avgR($prevClosed);
+        if ($curR === null || $prevR === null) return [];
         $curWin = round(count(array_filter($closed, fn($t) => $t['result'] === 'Win')) / $curN * 100, 1);
         $prevWin = round(count(array_filter($prevClosed, fn($t) => $t['result'] === 'Win')) / $prevN * 100, 1);
         $delta = round($curR - $prevR, 2);
@@ -1168,7 +1169,7 @@ class ReviewEngineController {
             return [[
                 'severity' => 'watch', 'category' => 'consistency',
                 'headline' => 'Not enough data to confirm a trend yet.',
-                'detail' => "This period: $curN closed trades ({$curWin}% win, " . round($curR, 2) . "R). Prior period: $prevN closed trades. Need " . self::MIN_TREND . "+ in both to compare reliably.",
+                'detail' => "This period: $curN closed trades ({$curWin}% win, " . round($curR, 2) . "R over $curRN with an R). Prior period: $prevN closed trades. Need " . self::MIN_TREND . "+ in both to compare reliably.",
                 'recommendation' => 'Keep logging — trend detection needs a larger sample on both sides.',
                 'based_on_n' => min($curN, $prevN), 'conclusive' => false,
             ]];
@@ -1184,7 +1185,7 @@ class ReviewEngineController {
         return [[
             'severity' => $severity, 'category' => 'consistency',
             'headline' => "Performance is $dir vs the previous period.",
-            'detail' => "This period: {$curWin}% win, " . round($curR, 2) . "R avg. Prior period: {$prevWin}% win, " . round($prevR, 2) . "R avg." . $this->rCaveat(array_merge($closed, $prevClosed)),
+            'detail' => "This period: {$curWin}% win, " . round($curR, 2) . "R avg ($curRN trades with an R). Prior period: {$prevWin}% win, " . round($prevR, 2) . "R avg ($prevRN with an R)." . $this->rCaveat(array_merge($closed, $prevClosed)),
             'recommendation' => $dir === 'declining' ? 'Slow down and revisit what changed since the last period.' : 'Keep doing what\'s working.',
             'based_on_n' => min($curN, $prevN), 'conclusive' => true,
         ]];
@@ -1247,13 +1248,12 @@ class ReviewEngineController {
 
         $stats = [];
         foreach ($byChallenge as $chId => $chTrades) {
-            $n = count($chTrades);
+            [$avgR, $n] = avgR($chTrades);
             if ($n < self::MIN_CHALLENGE_RANK) continue;
             $wins = count(array_filter($chTrades, fn($t) => $t['result'] === 'Win'));
-            $avgR = array_sum(array_map(fn($t) => (float)($t['r_multiple'] ?? 0), $chTrades)) / $n;
             $stats[$chId] = [
                 'name' => $challengeMap[$chId]['name'] ?? "Challenge #$chId",
-                'n' => $n, 'win_rate' => round($wins / $n * 100, 1), 'expectancy_r' => round($avgR, 2),
+                'n' => $n, 'win_rate' => round($wins / count($chTrades) * 100, 1), 'expectancy_r' => $avgR,
             ];
         }
         if (count($stats) < 2) return [];
@@ -1267,7 +1267,7 @@ class ReviewEngineController {
         return [[
             'severity' => 'good', 'category' => 'consistency',
             'headline' => "Your '{$t['name']}' style is winning.",
-            'detail' => "'{$t['name']}': expectancy " . ($t['expectancy_r'] >= 0 ? '+' : '') . "{$t['expectancy_r']}R over {$t['n']} trades. '{$b['name']}': " . ($b['expectancy_r'] >= 0 ? '+' : '') . "{$b['expectancy_r']}R over {$b['n']} trades." . $this->rCaveat(array_merge($byChallenge[$top], $byChallenge[$bottom])),
+            'detail' => "'{$t['name']}': expectancy " . ($t['expectancy_r'] >= 0 ? '+' : '') . "{$t['expectancy_r']}R over {$t['n']} trades with an R. '{$b['name']}': " . ($b['expectancy_r'] >= 0 ? '+' : '') . "{$b['expectancy_r']}R over {$b['n']} trades with an R." . $this->rCaveat(array_merge($byChallenge[$top], $byChallenge[$bottom])),
             'recommendation' => "Lean into whatever '{$t['name']}' is doing differently — sizing, setup selection, or pace.",
             'based_on_n' => $t['n'] + $b['n'], 'conclusive' => true,
         ]];

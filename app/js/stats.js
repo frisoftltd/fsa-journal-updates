@@ -17,23 +17,41 @@ async function loadStats(){
     set('s-total',s.total_trades); set('s-wins',s.wins); set('s-losses',s.losses);
     set('s-be',s.break_evens); set('s-wr',fmtPct(s.win_rate));
     set('s-gross',fmt(s.gross_pnl)); set('s-fees',fmt(s.total_fees));
-    set('s-netpnl',fmt(s.net_pnl));
-    set('s-funding',fmt(-Math.abs(s.funding_adjustment||0)));
+    set('s-netpnl',fmt(s.net_before_funding));
+    // funding_total is a cost when positive, so it is shown with the opposite sign.
+    set('s-funding',fmt(-(s.funding_total||0)));
     set('s-net-after-funding',fmt(s.net_pnl_after_funding));
-    set('s-avgwin',fmt(s.avg_win));
-    set('s-avgloss',fmt(s.avg_loss)); set('s-avgr',fmtR(s.avg_r));
-    set('s-pf',s.profit_factor);
-    set('s-maxdd',s.max_drawdown_pct?.toFixed(2)+'%');
-    set('s-curdd',s.current_drawdown_pct?.toFixed(2)+'%');
-    set('s-curdd-type', s.drawdown_type==='trailing' ? '(trailing, from equity peak)' : '(static, from starting balance)');
+    const fNote=document.getElementById('s-funding-note');
+    if(fNote) fNote.textContent=s.funding_account_excluded?`Account-level funding of ${fmt(-s.funding_adjustment)} is not dated, so it is left out under a month or strategy filter.`:'';
+    set('s-avgwin',fmt(s.avg_win)); set('s-avgloss',fmt(s.avg_loss));
+    set('s-avgr',fmtR(s.avg_r));
+    set('s-avgr-n',`${s.r_count||0} of ${s.closed_trades||0} closed trades have an R${s.r_estimated_pct>0?`, ${s.r_estimated_pct}% estimated`:''}`);
+    set('s-pf',fmtPF(s));
+    set('s-maxdd',(s.max_drawdown_pct??0).toFixed(2)+'%');
+    set('s-curdd',(s.current_drawdown_pct??0).toFixed(2)+'%');
+    set('s-curdd-type', s.drawdown_type==='trailing' ? '(now, trailing from equity peak)' : '(now, static from starting balance)');
+    const meRow=document.getElementById('s-monthend-row');
+    if(meRow){
+        meRow.style.display=s.month_end_drawdown_pct===null||s.month_end_drawdown_pct===undefined?'none':'';
+        if(s.month_scope){
+            const d=new Date(s.month_scope.start+'T00:00:00');
+            set('s-monthend-label',`Drawdown at end of ${d.toLocaleString('en-US',{month:'long',year:'numeric'})}`);
+            set('s-monthend',(s.month_end_drawdown_pct??0).toFixed(2)+'%');
+        }
+    }
     const str=s.streak||{};
     set('s-streak-cur',(str.current||0)+' '+(str.type||''));
     set('s-streak-maxwin',str.max_win||0);
     set('s-streak-maxloss',str.max_loss||0);
-    const feePct=s.gross_pnl!=0?Math.abs(s.total_fees/s.gross_pnl*100).toFixed(1):0;
-    set('s-fee-pct',feePct+'%');
+    // Fees as a share of gross only means something when gross is positive.
+    const grossPos=parseFloat(s.gross_pnl)>0;
+    const feePct=grossPos?Math.abs(s.total_fees/s.gross_pnl*100):null;
+    set('s-fee-pct',feePct===null?'—':feePct.toFixed(1)+'%');
     const warn=document.getElementById('s-fee-warning');
-    if(warn){warn.textContent=feePct>10?'⚠️ Fees eating >10% of gross P&L — review lot size':'✅ Fees acceptable';warn.style.color=feePct>10?'var(--red)':'var(--green)';}
+    if(warn){
+        if(feePct===null){warn.textContent='Gross P&L is not positive, so fees % of gross does not apply.';warn.style.color='var(--text3)';}
+        else{warn.textContent=feePct>10?'⚠️ Fees eating >10% of gross P&L — review lot size':'✅ Fees acceptable';warn.style.color=feePct>10?'var(--red)':'var(--green)';}
+    }
     const tbodyFn=(id,rows)=>{const el=document.getElementById(id);if(el)el.innerHTML=rows||'<tr><td colspan="4" style="color:var(--text3)">No data</td></tr>';};
     tbodyFn('s-session-tbody',(s.by_session||[]).map(r=>`<tr><td>${r.session}</td><td>${r.trades}</td><td>${r.trades>0?fmtPct(r.wins/r.trades*100):'0%'}</td><td class="${pnlCls(r.pnl)}">${fmt(r.pnl)}</td></tr>`).join(''));
     tbodyFn('s-fib-tbody',(s.by_fib||[]).map(r=>{
@@ -65,9 +83,10 @@ async function loadStats(){
     const exitFootnote = document.getElementById('s-exit-reason-footnote');
     if (exitFootnote) {
         const funding = s.exit_reason_excludes_funding || 0;
-        exitFootnote.textContent = funding !== 0
-            ? `Excludes a $${Math.abs(funding).toFixed(2)} challenge-level funding fee, applied once at the account level rather than per trade — true realised P&L is lower than this table's total by that amount.`
-            : '';
+        const parts = [];
+        if (funding !== 0) parts.push(`Excludes a $${Math.abs(funding).toFixed(2)} challenge-level funding fee, applied once at the account level rather than per trade — true realised P&L is lower than this table's total by that amount.`);
+        parts.push('Avg R / Total R use only trades with a stop loss (or an imported R).');
+        exitFootnote.textContent = parts.join(' ');
     }
 
     // Size Integrity (v3.15.0 Phase 1)
@@ -81,6 +100,10 @@ async function loadStats(){
     set('si-breaches', si.tier_breach_count===NA||si.tier_breach_count==null ? '—' : si.tier_breach_count);
     set('si-worst-dev', si.worst_deviation===NA||si.worst_deviation==null ? '—' : si.worst_deviation+'%');
     set('si-sized-n', si.sized_n ?? 0);
+    set('si-no-tier-n', si.no_tier_n ?? 0);
+    set('si-no-sl-n', si.no_sl_closed_n ?? 0);
+    const thr = si.breach_threshold_pct ?? 15;
+    set('si-ladder-note', `Within ±${thr}% of the tier counts as adherent; more than ${thr}% above it is a breach. Computed live from entry, stop and size against the current ladder.`);
 
     const skewNote = document.getElementById('si-skew-note');
     if (skewNote) {
@@ -100,7 +123,7 @@ async function loadStats(){
     if (siMonthTbody) {
         const months = si.deviation_by_month || [];
         siMonthTbody.innerHTML = months.length
-            ? months.map(r=>`<tr><td>${r.month}</td><td>${r.n}</td><td style="color:${r.avg_deviation_pct>=0?'var(--red)':'var(--green)'}">${r.avg_deviation_pct>=0?'+':''}${r.avg_deviation_pct}%</td></tr>`).join('')
-            : '<tr><td colspan="3" style="color:var(--text3)">No sized trades yet</td></tr>';
+            ? months.map(r=>`<tr><td>${r.month}</td><td>${r.n}</td><td style="color:${r.avg_deviation_pct>=0?'var(--red)':'var(--green)'}">${r.avg_deviation_pct>=0?'+':''}${r.avg_deviation_pct}%</td><td>${r.avg_abs_deviation_pct}%</td></tr>`).join('')
+            : '<tr><td colspan="4" style="color:var(--text3)">No sized trades yet</td></tr>';
     }
 }
